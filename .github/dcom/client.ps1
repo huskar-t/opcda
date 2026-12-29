@@ -11,6 +11,7 @@ if ($proc.ExitCode -ne 0) {
     throw "Client OPC Core installation failed $($proc.ExitCode)"
 }
 $env:OPCDA_TEST_REMOTE_HOST = $serverIP
+$env:OPCDA_TEST_SIGNALS = 'C:\signals'
 C:\dcom\opcda-com.exe '-test.v'
 if ($LASTEXITCODE -ne 0) { throw 'COM tests failed' }
 

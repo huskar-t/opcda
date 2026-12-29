@@ -3,6 +3,7 @@ package opcda
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"testing"
 	"time"
@@ -443,12 +444,12 @@ func TestOPCGroup_AddItems_Success(t *testing.T) {
 }
 
 func TestOPCServer_RegisterServerShutDown(t *testing.T) {
-	// Request only the permissions granted on the disposable simulator.
-	var machine *uint16
 	if testLocation == com.CLSCTX_REMOTE_SERVER {
-		machine = windows.StringToUTF16Ptr(TestHost)
+		testRemoteShutdown(t)
+		return
 	}
-	manager, err := windows.OpenSCManager(machine, nil, windows.SC_MANAGER_CONNECT)
+
+	manager, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT)
 	require.NoError(t, err)
 	defer windows.CloseServiceHandle(manager)
 	handle, err := windows.OpenService(manager, windows.StringToUTF16Ptr(TestServiceName),
@@ -482,6 +483,36 @@ func TestOPCServer_RegisterServerShutDown(t *testing.T) {
 	case <-time.After(20 * time.Second):
 		t.Fatal("timed out waiting for the server shutdown callback")
 	}
+}
+
+// The host restarts the simulator after the remote client has subscribed.
+func testRemoteShutdown(t *testing.T) {
+	t.Helper()
+	signals := os.Getenv("OPCDA_TEST_SIGNALS")
+	require.NotEmpty(t, signals)
+
+	server, err := Connect(TestProgID, TestHost)
+	require.NoError(t, err)
+	defer server.Disconnect()
+
+	ch := make(chan string, 1)
+	require.NoError(t, server.RegisterServerShutDown(ch))
+	require.NoError(t, os.WriteFile(filepath.Join(signals, "restart-request"), nil, 0600))
+
+	select {
+	case reason := <-ch:
+		t.Log("Remote shutdown callback received", reason)
+	case <-time.After(30 * time.Second):
+		t.Fatal("timed out waiting for the remote shutdown callback")
+	}
+
+	require.Eventually(t, func() bool {
+		_, err := os.Stat(filepath.Join(signals, "restart-complete"))
+		return err == nil
+	}, 40*time.Second, 250*time.Millisecond, "waiting for the host to restart the simulator")
+	recovered, err := Connect(TestProgID, TestHost)
+	require.NoError(t, err)
+	require.NoError(t, recovered.Disconnect())
 }
 
 func registryTestNode(t *testing.T) string {

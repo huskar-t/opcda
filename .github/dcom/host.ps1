@@ -7,6 +7,7 @@ $user = 'OpcTest'
 $password = 'Aa1!' + [guid]::NewGuid().ToString('N').Substring(0, 24)
 Write-Host "::add-mask::$password"
 $files = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\dcom"
+$signals = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\dcom-signals"
 Copy-Item "$env:RUNNER_TEMP\opcda-*.exe","$PSScriptRoot\client.ps1" $files
 
 function Get-Installer($name, $path, $digest) {
@@ -23,7 +24,7 @@ while (!(Test-Path '\\.\pipe\docker_engine')) {
     Start-Sleep -Seconds 2
 }
 docker version
-docker run --detach --isolation=process --name $client --hostname $client --user ContainerAdministrator --volume "$($files.FullName):C:\dcom:ro" $image powershell -NoProfile -Command 'Start-Sleep -Seconds 900'
+docker run --detach --isolation=process --name $client --hostname $client --user ContainerAdministrator --volume "$($files.FullName):C:\dcom:ro" --volume "$($signals.FullName):C:\signals" $image powershell -NoProfile -Command 'Start-Sleep -Seconds 900'
 try {
     $net = (docker inspect $client | ConvertFrom-Json)[0].NetworkSettings.Networks.nat
     if (!$net.IPAddress -or !$net.Gateway) { throw 'Missing Docker NAT endpoint' }
@@ -66,12 +67,7 @@ try {
     reg.exe query $options /v DefaultConfig
     reg.exe query $options /v LoadOnStartup
 
-    # The shutdown test needs query, start and stop on the simulator only.
     $sid = (Get-LocalUser $user).SID
-    $sddl = (sc.exe sdshow $sim | Where-Object { $_ -match '^D:' }).Trim()
-    $descriptor = [System.Security.AccessControl.CommonSecurityDescriptor]::new($false, $false, $sddl)
-    $descriptor.DiscretionaryAcl.AddAccess('Allow', $sid, 0x34, 'None', 'None')
-    sc.exe sdset $sim $descriptor.GetSddlForm('Access')
     Start-Service $sim
 
     # Permit the temporary account to read remote registry keys it can read locally.
@@ -85,7 +81,21 @@ try {
     # Share the one-time password as raw ASCII on the read-only test mount.
     # Avoid shell pipeline encoding differences between pwsh and Windows PowerShell.
     [IO.File]::WriteAllText("$files\credential", $password, [Text.Encoding]::ASCII)
+    # Accept a single restart request for this simulator on the disposable host.
+    $restartJob = Start-Job -ArgumentList $signals.FullName,$sim -ScriptBlock {
+        param($directory, $service)
+        $ErrorActionPreference = 'Stop'
+        $deadline = (Get-Date).AddMinutes(5)
+        while (!(Test-Path "$directory\restart-request")) {
+            if ((Get-Date) -ge $deadline) { throw 'No simulator restart requested' }
+            Start-Sleep -Milliseconds 250
+        }
+        Restart-Service $service
+        New-Item -ItemType File -Path "$directory\restart-complete" | Out-Null
+        Write-Output 'Restarted Matrikon for the remote shutdown test'
+    }
     docker exec $client powershell -NoProfile -ExecutionPolicy Bypass -File C:\dcom\client.ps1 $serverIP $env:COMPUTERNAME $user $env:CLIENT_ARCH
+    Receive-Job $restartJob -Wait
 } catch {
     foreach ($key in 'MachineAccessRestriction','MachineLaunchRestriction') {
         $data = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Ole').$key
@@ -101,6 +111,9 @@ try {
     Get-WinEvent -FilterHashtable @{LogName='System';ProviderName='Microsoft-Windows-DistributedCOM';StartTime=$started} -MaxEvents 8 -ErrorAction SilentlyContinue | Format-List Id,Message
     throw
 } finally {
+    if ($restartJob) {
+        Remove-Job $restartJob -Force
+    }
     Remove-Item "$files\credential" -ErrorAction SilentlyContinue
     docker rm -f $client
 }
