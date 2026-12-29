@@ -2,7 +2,9 @@ package main
 
 import (
 	"flag"
+	"fmt"
 	"log"
+	"runtime"
 	"time"
 
 	"github.com/huskar-t/opcda"
@@ -10,6 +12,8 @@ import (
 )
 
 func main() {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	var host string
 	flag.StringVar(&host, "host", "localhost", "OPC DA server host")
 	flag.Parse()
@@ -61,31 +65,46 @@ func main() {
 	// Wait for the OPC server to be ready
 	time.Sleep(time.Second * 2)
 	ch := make(chan *opcda.DataChangeCallBackData, 100)
-	done := make(chan struct{})
-	timer := time.NewTimer(time.Second * 3)
-	go func() {
-		for {
-			select {
-			case data := <-ch:
-				log.Printf("data change received, transaction id: %d, group handle: %d, masterQuality: %d, masterError: %v\n", data.TransID, data.GroupHandle, data.MasterQuality, data.MasterErr)
-				for i := 0; i < len(data.ItemClientHandles); i++ {
-					tag := ""
-					for _, item := range itemList {
-						if item.GetClientHandle() == data.ItemClientHandles[i] {
-							tag = item.GetItemID()
-						}
-					}
-					log.Printf("item %s\ttimestamp: %s\tquality: %d\tvalue: %v\n", tag, data.TimeStamps[i], data.Qualities[i], data.Values[i])
+	if err := group.RegisterDataChange(ch); err != nil {
+		log.Fatalf("register data change failed: %s", err)
+	}
+	if err := watch(ch, 5*time.Second, func(data *opcda.DataChangeCallBackData) {
+		log.Printf("data change received, transaction id: %d, group handle: %d, master quality: %d", data.TransID, data.GroupHandle, data.MasterQuality)
+		for i, handle := range data.ItemClientHandles {
+			for _, item := range itemList {
+				if item.GetClientHandle() == handle {
+					log.Printf("item %s: %v", item.GetItemID(), data.Values[i])
+					break
 				}
-			case <-timer.C:
-				log.Printf("stop\n")
-				close(done)
 			}
 		}
-	}()
-	err = group.RegisterDataChange(ch)
-	if err != nil {
-		log.Fatalf("register data change failed: %s\n", err)
+	}); err != nil {
+		log.Fatal(err)
 	}
-	<-done
+}
+
+func watch(ch <-chan *opcda.DataChangeCallBackData, duration time.Duration, report func(*opcda.DataChangeCallBackData)) error {
+	timer := time.NewTimer(duration)
+	defer timer.Stop()
+	received := false
+	for {
+		select {
+		case data := <-ch:
+			if data == nil {
+				return fmt.Errorf("subscription closed")
+			}
+			if data.MasterErr != nil {
+				return fmt.Errorf("subscription failed: %w", data.MasterErr)
+			}
+			if len(data.ItemClientHandles) > 0 && len(data.ItemClientHandles) == len(data.Values) {
+				received = true
+				report(data)
+			}
+		case <-timer.C:
+			if !received {
+				return fmt.Errorf("no data change received in %s", duration)
+			}
+			return nil
+		}
+	}
 }

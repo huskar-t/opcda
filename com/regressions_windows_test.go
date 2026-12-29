@@ -33,8 +33,8 @@ func TestSafeArrayNonzeroLowerBound(t *testing.T) {
 		variant := &VARIANT{VT: VT_ARRAY | VT_I4, Val: int64(uintptr(unsafe.Pointer(array)))}
 		defer variant.Clear()
 		a, b := int32(12), int32(-5)
-		require.NoError(t, safeArrayPutElement(array, int64(lower), uintptr(unsafe.Pointer(&a))))
-		require.NoError(t, safeArrayPutElement(array, int64(lower+1), uintptr(unsafe.Pointer(&b))))
+		require.NoError(t, putArrayElement(array, lower, unsafe.Pointer(&a)))
+		require.NoError(t, putArrayElement(array, lower+1, unsafe.Pointer(&b)))
 		result, err := array.ToValueArray()
 		require.NoError(t, err)
 		require.Equal(t, []int32{12, -5}, result)
@@ -120,11 +120,30 @@ func TestGetItemPropertiesPreservesPartialResults(t *testing.T) {
 }
 
 func TestVariantStringArrayOwnsItsElements(t *testing.T) {
-	wrapper, err := NewVariant([]string{"", "example"})
+	wrapper, err := NewVariant([]string{"", "hello\x00world", "示例"})
 	require.NoError(t, err)
 	// VARIANT owns the copies in the array. A standalone VARIANT should be
 	// sufficient to dispose of the array without retaining the wrapper.
 	defer wrapper.Clear()
-	require.Empty(t, wrapper.str, "temporary BSTRs must be released after insertion")
-	require.Equal(t, []string{"", "example"}, wrapper.Variant.Value())
+	require.Equal(t, []string{"", "hello\x00world", "示例"}, wrapper.Variant.Value())
+}
+func TestItemResultCopiesAndReleasesBlob(t *testing.T) {
+	alloc := modOle32.NewProc("CoTaskMemAlloc")
+	ptr, _, _ := alloc.Call(3)
+	require.NotZero(t, ptr)
+	blob := (*[3]byte)(unsafe.Pointer(ptr))
+	*blob = [3]byte{1, 2, 3}
+	result := TagOPCITEMRESULT{HServer: 7, DwBlobSize: 3, PBlob: &blob[0]}
+	copied := result.cloneAndFreeBlob()
+	require.Equal(t, uint32(7), copied.Server)
+	require.Equal(t, []byte{1, 2, 3}, copied.Blob)
+	require.Nil(t, result.PBlob)
+	require.Zero(t, result.DwBlobSize)
+}
+
+func TestSafeArrayNativeIntRetainsSign(t *testing.T) {
+	wrapper, err := NewVariant([]int{-7, 42})
+	require.NoError(t, err)
+	defer wrapper.Clear()
+	require.Equal(t, []int{-7, 42}, wrapper.Variant.Value())
 }

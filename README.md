@@ -46,6 +46,12 @@ This changes COM security for the process. If your application supplies a custom
 configuration, call `com.InitializeWithConfig(cfg)` in place of the initial
 `com.Initialize()`. Test different settings in separate processes.
 
+Call `runtime.LockOSThread()` before initializing COM. Use the COM client and call
+`com.Uninitialize()` on the same locked goroutine before unlocking the thread.
+Each successful initialization requires a matching uninitialization.
+Callback channels should be buffered and drained while subscribed. Keep them
+open until the group is released or the server has disconnected.
+
 Discovery tries OPCEnum V2, V1 and then the registry. If all three fail,
 `errors.Is` and `errors.As` can inspect the underlying errors. A successful
 fallback may hide an OPCEnum failure. If the error starts with

@@ -4,7 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"syscall"
+	"unicode/utf16"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -26,6 +28,7 @@ var (
 	procSafeArrayCreateVector   = modOleaut32.NewProc("SafeArrayCreateVector")
 	procSafeArrayPutElement     = modOleaut32.NewProc("SafeArrayPutElement")
 	procSysFreeString           = modOleaut32.NewProc("SysFreeString")
+	procSysStringLen            = modOleaut32.NewProc("SysStringLen")
 )
 
 func CoTaskMemFree(pv unsafe.Pointer) {
@@ -93,7 +96,7 @@ func CoCreateInstanceEx(Clsid *windows.GUID, punkOuter *IUnknown, dwClsCtx CLSCT
 func VariantClear(pvarg *VARIANT) (err error) {
 	r0, _, _ := syscall.SyscallN(procVariantClear.Addr(), uintptr(unsafe.Pointer(pvarg)))
 	if r0 != 0 {
-		err = syscall.Errno(r0)
+		err = hresultError(r0)
 	}
 	return
 }
@@ -101,7 +104,7 @@ func VariantClear(pvarg *VARIANT) (err error) {
 func safeArrayGetVarType(safeArray *SafeArray) (varType uint16, err error) {
 	r0, _, _ := syscall.SyscallN(procSafeArrayGetVarType.Addr(), uintptr(unsafe.Pointer(safeArray)), uintptr(unsafe.Pointer(&varType)))
 	if r0 != 0 {
-		err = syscall.Errno(r0)
+		err = hresultError(r0)
 	}
 	return
 }
@@ -114,7 +117,7 @@ func safeArrayGetLBound(safeArray *SafeArray, dimension uint32) (lowerBound int3
 		uintptr(unsafe.Pointer(&lowerBound)),
 	)
 	if r0 != 0 {
-		err = syscall.Errno(r0)
+		err = hresultError(r0)
 	}
 	return
 }
@@ -127,7 +130,7 @@ func safeArrayGetUBound(safeArray *SafeArray, dimension uint32) (upperBound int3
 		uintptr(unsafe.Pointer(&upperBound)),
 	)
 	if r0 != 0 {
-		err = syscall.Errno(r0)
+		err = hresultError(r0)
 	}
 	return
 }
@@ -139,54 +142,50 @@ func safeArrayGetElement(safeArray *SafeArray, index int32, pv unsafe.Pointer) (
 		uintptr(unsafe.Pointer(&index)),
 		uintptr(pv))
 	if int32(r0) < 0 {
-		err = syscall.Errno(r0)
+		err = hresultError(r0)
 	}
 	return
 }
 
-func SysAllocStringLen(v string) (ss *uint16) {
-	u := windows.StringToUTF16(v)
-	pss, _, _ := procSysAllocStringLen.Call(uintptr(unsafe.Pointer(&u[0])), uintptr(len(u)-1))
-	ss = (*uint16)(unsafe.Pointer(pss))
-	return
-}
-
-func safeArrayCreateVector(variantType VT, lowerBound int32, length uint32) (safearray *SafeArray, err error) {
-	r0, _, err := syscall.SyscallN(
-		procSafeArrayCreateVector.Addr(),
-		uintptr(variantType),
-		uintptr(lowerBound),
-		uintptr(length),
-	)
-	if !errors.Is(err, windows.ERROR_SUCCESS) {
-		return nil, err
+func SysAllocStringLen(v string) *uint16 {
+	u := utf16.Encode([]rune(v))
+	var src *uint16
+	if len(u) > 0 {
+		src = &u[0]
 	}
-	safearray = (*SafeArray)(unsafe.Pointer(r0))
-	return safearray, nil
+	ptr, _, _ := procSysAllocStringLen.Call(uintptr(unsafe.Pointer(src)), uintptr(len(u)))
+	return (*uint16)(unsafe.Pointer(ptr))
 }
 
-func safeArrayPutElement(safearray *SafeArray, index int64, element uintptr) (err error) {
+func bstrString(v *uint16) string {
+	if v == nil {
+		return ""
+	}
+	n, _, _ := procSysStringLen.Call(uintptr(unsafe.Pointer(v)))
+	return string(utf16.Decode(unsafe.Slice(v, uint32(n))))
+}
+
+func safeArrayCreateVector(variantType VT, lowerBound int32, length uint32) (*SafeArray, error) {
+	ptr, _, _ := syscall.SyscallN(procSafeArrayCreateVector.Addr(), uintptr(variantType), uintptr(lowerBound), uintptr(length))
+	if ptr == 0 {
+		return nil, fmt.Errorf("allocate SAFEARRAY of type %#x and length %d", variantType, length)
+	}
+	return (*SafeArray)(unsafe.Pointer(ptr)), nil
+}
+
+func putArrayElement(array *SafeArray, index int32, element unsafe.Pointer) error {
 	r0, _, _ := syscall.SyscallN(
 		procSafeArrayPutElement.Addr(),
-		uintptr(unsafe.Pointer(safearray)),
+		uintptr(unsafe.Pointer(array)),
 		uintptr(unsafe.Pointer(&index)),
-		element,
+		uintptr(element),
 	)
-	if r0 != 0 {
-		err = syscall.Errno(r0)
-	}
-	return
+	return hresultError(r0)
 }
 
-func SysFreeString(v *uint16) (err error) {
-	r0, _, _ := syscall.SyscallN(
-		procSysFreeString.Addr(),
-		uintptr(unsafe.Pointer(v)),
-	)
-	if r0 != 0 {
-		err = syscall.Errno(r0)
-	}
-	return
+func SysFreeString(v *uint16) error {
+	procSysFreeString.Call(uintptr(unsafe.Pointer(v)))
+	return nil
 }
 
 func MakeCOMObjectEx(hostname string, serverLocation CLSCTX, requestedClass *windows.GUID, requestedInterface *windows.GUID) (*IUnknown, error) {
@@ -242,17 +241,51 @@ func DefaultInitConfig() *InitConfig {
 	}
 }
 
+var initializedSecurity struct {
+	sync.Mutex
+	config InitConfig
+	known  bool
+}
+
+// InitializeWithConfig initializes COM on the calling OS thread and sets
+// process-wide security. Lock the goroutine to its OS thread before calling
+// this function and balance every successful call with Uninitialize there.
 func InitializeWithConfig(config *InitConfig) error {
-	err := windows.CoInitializeEx(0, windows.COINIT_MULTITHREADED)
-	if err != nil {
-		return fmt.Errorf("call CoInitializeEx error: %s", err)
+	if config == nil {
+		return errors.New("COM initialization configuration is nil")
 	}
-	err = CoInitializeSecurity(config.AuthLevel, config.ImpLevel, config.Capabilities)
-	if err != nil {
+	cfg := *config
+	err := windows.CoInitializeEx(0, windows.COINIT_MULTITHREADED)
+	// S_FALSE is a successful initialization that still needs balancing.
+	if err != nil && !errors.Is(err, syscall.Errno(1)) {
+		return fmt.Errorf("call CoInitializeEx: %w", err)
+	}
+	if err := initializeSecurity(cfg); err != nil {
 		Uninitialize()
-		return fmt.Errorf("call CoInitializeSecurity error: %s", err)
+		return fmt.Errorf("call CoInitializeSecurity: %w", err)
 	}
 	return nil
+}
+
+func initializeSecurity(config InitConfig) error {
+	initializedSecurity.Lock()
+	defer initializedSecurity.Unlock()
+	const rpcETooLate = syscall.Errno(0x80010119)
+	if initializedSecurity.known && initializedSecurity.config != config {
+		return fmt.Errorf("COM security was already initialized with different settings: %w", rpcETooLate)
+	}
+	err := CoInitializeSecurity(config.AuthLevel, config.ImpLevel, config.Capabilities)
+	if err == nil {
+		initializedSecurity.config = config
+		initializedSecurity.known = true
+		return nil
+	}
+	// Reuse only settings that this library successfully set. Preserve the
+	// error when another component configured COM.
+	if errors.Is(err, rpcETooLate) && initializedSecurity.known {
+		return nil
+	}
+	return err
 }
 
 // Uninitialize uninitialize COM

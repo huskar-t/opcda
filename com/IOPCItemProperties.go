@@ -1,6 +1,7 @@
 package com
 
 import (
+	"fmt"
 	"syscall"
 	"unsafe"
 
@@ -75,6 +76,9 @@ func (v *IOPCItemProperties) QueryAvailableProperties(szItemID string) (ppProper
 }
 
 func (v *IOPCItemProperties) GetItemProperties(szItemID string, propertyIDs []uint32) (ppvData []interface{}, ppErrors []int32, err error) {
+	if len(propertyIDs) == 0 {
+		return nil, nil, syscall.Errno(windows.E_INVALIDARG)
+	}
 	var pData unsafe.Pointer
 	var pErrors unsafe.Pointer
 	var pName *uint16
@@ -91,31 +95,36 @@ func (v *IOPCItemProperties) GetItemProperties(szItemID string, propertyIDs []ui
 		uintptr(unsafe.Pointer(&propertyIDs[0])),
 		uintptr(unsafe.Pointer(&pData)),
 		uintptr(unsafe.Pointer(&pErrors)))
-	if r0 != 0 {
-		return nil, nil, syscall.Errno(r0)
+	if int32(r0) < 0 {
+		return nil, nil, hresultError(r0)
 	}
+	defer CoTaskMemFree(pData)
+	defer CoTaskMemFree(pErrors)
+	variants := unsafe.Slice((*VARIANT)(pData), count)
 	defer func() {
-		CoTaskMemFree(pData)
-		CoTaskMemFree(pErrors)
-	}()
-	if count == 0 {
-		return
-	}
-	ppvData = make([]interface{}, count)
-	ppErrors = make([]int32, count)
-	for i := 0; i < count; i++ {
-		variant := *(*VARIANT)(unsafe.Pointer(uintptr(pData) + uintptr(i)*unsafe.Sizeof(VARIANT{})))
-		errNo := *(*int32)(unsafe.Pointer(uintptr(pErrors) + uintptr(i)*4))
-		if errNo >= 0 {
-			ppvData[i] = variant.Value()
+		for i := range variants {
+			_ = variants[i].Clear()
 		}
-		variant.Clear()
-		ppErrors[i] = int32(errNo)
+	}()
+	ppvData = make([]interface{}, count)
+	ppErrors = append([]int32(nil), unsafe.Slice((*int32)(pErrors), count)...)
+	for i, status := range ppErrors {
+		if status < 0 {
+			continue
+		}
+		value, err := variants[i].ValueWithError()
+		if err != nil {
+			return nil, nil, fmt.Errorf("read item property %d: %w", propertyIDs[i], err)
+		}
+		ppvData[i] = value
 	}
 	return
 }
 
 func (v *IOPCItemProperties) LookupItemIDs(szItemID string, propertyIDs []uint32) (ppszNewItemIDs []string, ppErrors []int32, err error) {
+	if len(propertyIDs) == 0 {
+		return nil, nil, syscall.Errno(windows.E_INVALIDARG)
+	}
 	var pNewIDs unsafe.Pointer
 	var pErrors unsafe.Pointer
 	var pName *uint16

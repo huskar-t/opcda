@@ -1,6 +1,7 @@
 package com
 
 import (
+	"fmt"
 	"syscall"
 	"unsafe"
 
@@ -62,7 +63,7 @@ type TagOPCITEMRESULTStruct struct {
 
 func (result *TagOPCITEMRESULT) CloneToStruct() TagOPCITEMRESULTStruct {
 	var blob []byte
-	if result.DwBlobSize > 0 {
+	if result.PBlob != nil && result.DwBlobSize > 0 {
 		blob = make([]byte, result.DwBlobSize)
 		for i := uint32(0); i < result.DwBlobSize; i++ {
 			blob[i] = *(*byte)(unsafe.Pointer(uintptr(unsafe.Pointer(result.PBlob)) + uintptr(i)))
@@ -76,7 +77,20 @@ func (result *TagOPCITEMRESULT) CloneToStruct() TagOPCITEMRESULTStruct {
 	}
 }
 
+// cloneAndFreeBlob consumes the separately allocated BLOB in a successful
+// OPCITEMRESULT. The Go copy remains valid after the result array is freed.
+func (result *TagOPCITEMRESULT) cloneAndFreeBlob() TagOPCITEMRESULTStruct {
+	copied := result.CloneToStruct()
+	CoTaskMemFree(unsafe.Pointer(result.PBlob))
+	result.PBlob = nil
+	result.DwBlobSize = 0
+	return copied
+}
+
 func (sl *IOPCItemMgt) AddItems(items []TagOPCITEMDEF) ([]TagOPCITEMRESULTStruct, []int32, error) {
+	if len(items) == 0 {
+		return nil, nil, syscall.Errno(windows.E_INVALIDARG)
+	}
 	dwCount := uint32(len(items))
 	var pAddResults unsafe.Pointer
 	var pErrors unsafe.Pointer
@@ -100,7 +114,7 @@ func (sl *IOPCItemMgt) AddItems(items []TagOPCITEMDEF) ([]TagOPCITEMRESULTStruct
 	for i := uint32(0); i < dwCount; i++ {
 		errNo := *(*int32)(unsafe.Pointer(uintptr(pErrors) + uintptr(i)*4))
 		if errNo >= 0 {
-			addResults[i] = (*(*TagOPCITEMRESULT)(unsafe.Pointer(uintptr(pAddResults) + uintptr(i)*unsafe.Sizeof(TagOPCITEMRESULT{})))).CloneToStruct()
+			addResults[i] = (*TagOPCITEMRESULT)(unsafe.Add(pAddResults, uintptr(i)*unsafe.Sizeof(TagOPCITEMRESULT{}))).cloneAndFreeBlob()
 		}
 		addErrors[i] = int32(errNo)
 	}
@@ -115,6 +129,9 @@ func (sl *IOPCItemMgt) AddItems(items []TagOPCITEMDEF) ([]TagOPCITEMRESULTStruct
 //            /* [size_is][size_is][out] */ HRESULT **ppErrors) = 0;
 
 func (sl *IOPCItemMgt) ValidateItems(items []TagOPCITEMDEF, bBlobUpdate bool) ([]TagOPCITEMRESULTStruct, []int32, error) {
+	if len(items) == 0 {
+		return nil, nil, syscall.Errno(windows.E_INVALIDARG)
+	}
 	dwCount := uint32(len(items))
 	var pValidationResults unsafe.Pointer
 	var pErrors unsafe.Pointer
@@ -139,7 +156,7 @@ func (sl *IOPCItemMgt) ValidateItems(items []TagOPCITEMDEF, bBlobUpdate bool) ([
 	for i := uint32(0); i < dwCount; i++ {
 		errNo := *(*int32)(unsafe.Pointer(uintptr(pErrors) + uintptr(i)*4))
 		if errNo >= 0 {
-			validationResults[i] = (*(*TagOPCITEMRESULT)(unsafe.Pointer(uintptr(pValidationResults) + uintptr(i)*unsafe.Sizeof(TagOPCITEMRESULT{})))).CloneToStruct()
+			validationResults[i] = (*TagOPCITEMRESULT)(unsafe.Add(pValidationResults, uintptr(i)*unsafe.Sizeof(TagOPCITEMRESULT{}))).cloneAndFreeBlob()
 		}
 		validationErrors[i] = int32(errNo)
 	}
@@ -152,6 +169,9 @@ func (sl *IOPCItemMgt) ValidateItems(items []TagOPCITEMDEF, bBlobUpdate bool) ([
 //            /* [size_is][size_is][out] */ HRESULT **ppErrors) = 0;
 
 func (sl *IOPCItemMgt) RemoveItems(phServer []uint32) ([]int32, error) {
+	if len(phServer) == 0 {
+		return nil, syscall.Errno(windows.E_INVALIDARG)
+	}
 	dwCount := uint32(len(phServer))
 	var pErrors unsafe.Pointer
 	r0, _, _ := syscall.SyscallN(
@@ -164,15 +184,11 @@ func (sl *IOPCItemMgt) RemoveItems(phServer []uint32) ([]int32, error) {
 	if int32(r0) < 0 {
 		return nil, syscall.Errno(r0)
 	}
-	defer func() {
-		CoTaskMemFree(pErrors)
-	}()
-	errors := make([]int32, dwCount)
-	for i := uint32(0); i < dwCount; i++ {
-		errNo := *(*int32)(unsafe.Pointer(uintptr(pErrors) + uintptr(i)*4))
-		errors[i] = int32(errNo)
+	if pErrors == nil {
+		return nil, fmt.Errorf("RemoveItems returned no per-item results")
 	}
-	return errors, nil
+	defer CoTaskMemFree(pErrors)
+	return append([]int32(nil), unsafe.Slice((*int32)(pErrors), dwCount)...), nil
 }
 
 //        virtual HRESULT STDMETHODCALLTYPE SetActiveState(
@@ -182,6 +198,9 @@ func (sl *IOPCItemMgt) RemoveItems(phServer []uint32) ([]int32, error) {
 //            /* [size_is][size_is][out] */ HRESULT **ppErrors) = 0;
 
 func (sl *IOPCItemMgt) SetActiveState(phServer []uint32, bActive bool) ([]int32, error) {
+	if len(phServer) == 0 {
+		return nil, syscall.Errno(windows.E_INVALIDARG)
+	}
 	dwCount := uint32(len(phServer))
 	var pErrors unsafe.Pointer
 	r0, _, _ := syscall.SyscallN(
@@ -213,6 +232,9 @@ func (sl *IOPCItemMgt) SetActiveState(phServer []uint32, bActive bool) ([]int32,
 //            /* [size_is][size_is][out] */ HRESULT **ppErrors) = 0;
 
 func (sl *IOPCItemMgt) SetClientHandles(phServer []uint32, phClient []uint32) ([]int32, error) {
+	if len(phServer) == 0 || len(phServer) != len(phClient) {
+		return nil, syscall.Errno(windows.E_INVALIDARG)
+	}
 	dwCount := uint32(len(phServer))
 	var pErrors unsafe.Pointer
 	r0, _, _ := syscall.SyscallN(
@@ -244,6 +266,9 @@ func (sl *IOPCItemMgt) SetClientHandles(phServer []uint32, phClient []uint32) ([
 //            /* [size_is][size_is][out] */ HRESULT **ppErrors) = 0;
 
 func (sl *IOPCItemMgt) SetDatatypes(phServer []uint32, pRequestedDatatypes []VT) ([]int32, error) {
+	if len(phServer) == 0 || len(phServer) != len(pRequestedDatatypes) {
+		return nil, syscall.Errno(windows.E_INVALIDARG)
+	}
 	dwCount := uint32(len(phServer))
 	var pErrors unsafe.Pointer
 	r0, _, _ := syscall.SyscallN(

@@ -1,6 +1,8 @@
 package opcda
 
 import (
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"unsafe"
 
@@ -10,10 +12,11 @@ import (
 )
 
 type ShutdownEventReceiver struct {
-	lpVtbl   *ShutdownEventReceiverVtbl
-	ref      int32
-	clsid    *windows.GUID
-	receiver []chan string
+	lpVtbl      *ShutdownEventReceiverVtbl
+	ref         int32
+	clsid       *windows.GUID
+	receiversMu sync.RWMutex
+	receiver    []chan string
 }
 
 type ShutdownEventReceiverVtbl struct {
@@ -37,7 +40,15 @@ func NewShutdownEventReceiver() *ShutdownEventReceiver {
 }
 
 func (er *ShutdownEventReceiver) AddReceiver(ch chan string) {
+	er.receiversMu.Lock()
+	defer er.receiversMu.Unlock()
 	er.receiver = append(er.receiver, ch)
+}
+
+func (er *ShutdownEventReceiver) clearReceivers() {
+	er.receiversMu.Lock()
+	defer er.receiversMu.Unlock()
+	er.receiver = nil
 }
 
 func ShutdownQueryInterface(this unsafe.Pointer, iid *windows.GUID, punk *unsafe.Pointer) uintptr {
@@ -54,6 +65,8 @@ func ShutdownQueryInterface(this unsafe.Pointer, iid *windows.GUID, punk *unsafe
 func ShutdownRequest(this *com.IUnknown, pReason *uint16) uintptr {
 	er := (*ShutdownEventReceiver)(unsafe.Pointer(this))
 	reason := windows.UTF16PtrToString(pReason)
+	er.receiversMu.RLock()
+	defer er.receiversMu.RUnlock()
 	for _, ch := range er.receiver {
 		select {
 		case ch <- reason:
@@ -65,12 +78,10 @@ func ShutdownRequest(this *com.IUnknown, pReason *uint16) uintptr {
 
 func ShutdownAddRef(this unsafe.Pointer) uintptr {
 	er := (*ShutdownEventReceiver)(this)
-	er.ref++
-	return uintptr(er.ref)
+	return uintptr(atomic.AddInt32(&er.ref, 1))
 }
 
 func ShutdownRelease(this unsafe.Pointer) uintptr {
 	er := (*ShutdownEventReceiver)(this)
-	er.ref--
-	return uintptr(er.ref)
+	return uintptr(atomic.AddInt32(&er.ref, -1))
 }

@@ -70,8 +70,8 @@ func (sl *IOPCGroupStateMgt) SetState(requestedUpdateRate *uint32, pActive *int3
 		uintptr(unsafe.Pointer(pLCID)),
 		uintptr(unsafe.Pointer(phClientGroup)),
 	)
-	if r0 != 0 {
-		err = syscall.Errno(r0)
+	if int32(r0) < 0 {
+		err = hresultError(r0)
 		return
 	}
 	return

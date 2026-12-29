@@ -4,10 +4,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"testing"
 	"time"
-	"unsafe"
 
 	"github.com/huskar-t/opcda/com"
 	"github.com/stretchr/testify/assert"
@@ -40,17 +40,15 @@ func TestMain(m *testing.M) {
 		testLocation = com.CLSCTX_REMOTE_SERVER
 		os.Exit(runRemoteTests(m))
 	}
-	err := com.Initialize()
-	if err != nil {
-		panic(err)
-	}
-	com.Uninitialize()
-	err = com.Initialize()
-	if err != nil {
-		panic(err)
-	}
-	defer com.Uninitialize()
-	os.Exit(m.Run())
+	os.Exit(func() int {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		if err := com.Initialize(); err != nil {
+			panic(err)
+		}
+		defer com.Uninitialize()
+		return m.Run()
+	}())
 }
 func TestServers(t *testing.T) {
 	serverInfos, err := GetOPCServers(TestHost)
@@ -509,8 +507,8 @@ func testRemoteShutdown(t *testing.T) {
 
 	server, err := Connect(TestProgID, TestHost)
 	require.NoError(t, err)
-	defer server.Disconnect()
 
+	defer server.Disconnect()
 	ch := make(chan string, 1)
 	require.NoError(t, server.RegisterServerShutDown(ch))
 	require.NoError(t, os.WriteFile(filepath.Join(signals, "restart-request"), nil, 0600))
@@ -522,17 +520,13 @@ func testRemoteShutdown(t *testing.T) {
 		t.Fatal("timed out waiting for the remote shutdown callback")
 	}
 
-	// The simulator can exit before releasing its marshaled reference to
-	// this callback. Disconnect the locally owned callback stub so COM
-	// can tear down the client apartment after this test.
-	disconnect := windows.NewLazySystemDLL("ole32.dll").NewProc("CoDisconnectObject")
-	hr, _, _ := disconnect.Call(uintptr(unsafe.Pointer(server.event)), 0)
-	require.Zero(t, uint32(hr), "CoDisconnectObject on shutdown callback")
+	// Disconnect goes through the public teardown path after restart.
 
 	require.Eventually(t, func() bool {
 		_, err := os.Stat(filepath.Join(signals, "restart-complete"))
 		return err == nil
 	}, 40*time.Second, 250*time.Millisecond, "waiting for the host to restart the simulator")
+	require.Error(t, server.Disconnect(), "the old server cannot unadvise the shutdown callback")
 	recovered, err := Connect(TestProgID, TestHost)
 	require.NoError(t, err)
 	require.NoError(t, recovered.Disconnect())

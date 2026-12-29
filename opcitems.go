@@ -2,6 +2,7 @@ package opcda
 
 import (
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 
@@ -76,6 +77,8 @@ func (is *OPCItems) SetDefaultActive(defaultActive bool) {
 
 // GetCount get the number of items in the collection
 func (is *OPCItems) GetCount() int {
+	is.RLock()
+	defer is.RUnlock()
 	return len(is.items)
 }
 
@@ -151,38 +154,56 @@ func (is *OPCItems) AddItems(tags []string) ([]*OPCItem, []error, error) {
 	return opcItems, resultErrors, nil
 }
 
-// Remove Removes an OPCItem
+// Remove removes items accepted by the server. Items that the server fails
+// to remove remain in the collection.
 func (is *OPCItems) Remove(serverHandles []uint32) {
 	is.Lock()
 	defer is.Unlock()
-	toDelete := make(map[uint32]struct{}, len(serverHandles))
-	for _, h := range serverHandles {
-		toDelete[h] = struct{}{}
+	wanted := make(map[uint32]struct{}, len(serverHandles))
+	for _, handle := range serverHandles {
+		wanted[handle] = struct{}{}
 	}
-	var newItems []*OPCItem
-	var removedItems []*OPCItem
-	var removedHandles []uint32
+	var handles []uint32
 	for _, item := range is.items {
-		if _, ok := toDelete[item.serverHandle]; ok {
-			removedItems = append(removedItems, item)
-			removedHandles = append(removedHandles, item.serverHandle)
-			continue
+		if _, ok := wanted[item.serverHandle]; ok {
+			handles = append(handles, item.serverHandle)
 		}
-		newItems = append(newItems, item)
+	}
+	if len(handles) == 0 {
+		return
+	}
+	results, err := is.itemMgt.RemoveItems(handles)
+	if err != nil {
+		return
 	}
 
-	is.items = newItems
-
-	if len(removedHandles) > 0 {
-		is.itemMgt.RemoveItems(removedHandles)
+	kept := is.items[:0]
+	i := 0
+	for _, item := range is.items {
+		if _, ok := wanted[item.serverHandle]; ok {
+			result := results[i]
+			i++
+			if result >= 0 {
+				item.Release()
+				continue
+			}
+		}
+		kept = append(kept, item)
 	}
-	for _, it := range removedItems {
-		it.Release()
+	for i := len(kept); i < len(is.items); i++ {
+		is.items[i] = nil
 	}
+	is.items = kept
 }
 
 // Validate Determines if one or more OPCItems could be successfully created via the Add method (but does not add them).
 func (is *OPCItems) Validate(tags []string, requestedDataTypes *[]com.VT, accessPaths *[]string) ([]error, error) {
+	if requestedDataTypes != nil && len(*requestedDataTypes) != len(tags) {
+		return nil, fmt.Errorf("expected %d requested data types, received %d", len(tags), len(*requestedDataTypes))
+	}
+	if accessPaths != nil && len(*accessPaths) != len(tags) {
+		return nil, fmt.Errorf("expected %d access paths, received %d", len(tags), len(*accessPaths))
+	}
 	var definitions []com.TagOPCITEMDEF
 	for i, v := range tags {
 		cHandle := atomic.AddUint32(&is.itemID, 1)
@@ -236,6 +257,13 @@ func (is *OPCItems) SetActive(serverHandles []uint32, active bool) []error {
 // SetClientHandles Changes the client handles or one or more Items in a Group.
 func (is *OPCItems) SetClientHandles(serverHandles []uint32, clientHandles []uint32) []error {
 	resultErrors := make([]error, len(serverHandles))
+	if len(serverHandles) != len(clientHandles) {
+		err := fmt.Errorf("expected %d client handles, received %d", len(serverHandles), len(clientHandles))
+		for i := range resultErrors {
+			resultErrors[i] = err
+		}
+		return resultErrors
+	}
 	for i, handle := range serverHandles {
 		item, err := is.GetOPCItem(handle)
 		if err != nil {
@@ -253,6 +281,13 @@ func (is *OPCItems) SetClientHandles(serverHandles []uint32, clientHandles []uin
 // SetDataTypes Changes the requested data type for one or more Items
 func (is *OPCItems) SetDataTypes(serverHandles []uint32, requestedDataTypes []com.VT) []error {
 	resultErrors := make([]error, len(serverHandles))
+	if len(serverHandles) != len(requestedDataTypes) {
+		err := fmt.Errorf("expected %d requested data types, received %d", len(serverHandles), len(requestedDataTypes))
+		for i := range resultErrors {
+			resultErrors[i] = err
+		}
+		return resultErrors
+	}
 	for i, handle := range serverHandles {
 		item, err := is.GetOPCItem(handle)
 		if err != nil {
