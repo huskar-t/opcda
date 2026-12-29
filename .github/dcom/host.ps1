@@ -56,14 +56,17 @@ try {
     Set-ItemProperty $ole -Name MachineAccessRestriction -Value $bytes
     Restart-Service OpcEnum
     # Match the aliases used by the local read/write, array and property tests.
-    $options = 'HKLM:\SOFTWARE\WOW6432Node\Classes\CLSID\{F8582CF4-88FB-11D0-B850-00C0F0104305}\Options'
-    $aliasFile = (Resolve-Path "$PSScriptRoot\..\workflows\alias.xml").Path
-    if (!(Test-Path $options)) { New-Item $options -Force | Out-Null }
-    New-ItemProperty $options DefaultConfig -PropertyType String -Value $aliasFile -Force | Out-Null
-    New-ItemProperty $options LoadOnStartup -PropertyType DWord -Value 1 -Force | Out-Null
+    $sim = 'MatrikonOPC Server for Simulation and Testing'
+    Stop-Service $sim
+    $options = 'HKLM\SOFTWARE\WOW6432Node\Classes\CLSID\{F8582CF4-88FB-11D0-B850-00C0F0104305}\Options'
+    $aliasFile = "$env:PUBLIC\opcda-alias.xml"
+    Copy-Item "$PSScriptRoot\..\workflows\alias.xml" $aliasFile
+    reg.exe add $options /v DefaultConfig /t REG_SZ /d $aliasFile /f
+    reg.exe add $options /v LoadOnStartup /t REG_DWORD /d 1 /f
+    reg.exe query $options /v DefaultConfig
+    reg.exe query $options /v LoadOnStartup
 
     # The shutdown test needs query, start and stop on the simulator only.
-    $sim = 'MatrikonOPC Server for Simulation and Testing'
     $sid = (Get-LocalUser $user).SID
     $sddl = (sc.exe sdshow $sim | Where-Object { $_ -match '^D:' }).Trim()
     $descriptor = [System.Security.AccessControl.CommonSecurityDescriptor]::new($false, $false, $sddl)
