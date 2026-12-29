@@ -1,8 +1,8 @@
 name: Remote DCOM
 
 on:
-  push:
-    branches: [ci/opcda-remote-docker]
+  pull_request:
+    types: [opened, synchronize, reopened]
 
 permissions:
   contents: read
