@@ -15,6 +15,13 @@ function Get-Installer($name, $path, $digest) {
     if ((Get-FileHash $path).Hash -ne $digest) { throw "Checksum mismatch for $name" }
 }
 
+# The runner can start a job before Docker's named pipe is listening.
+Start-Service docker
+$deadline = (Get-Date).AddSeconds(60)
+while (!(Test-Path '\\.\pipe\docker_engine')) {
+    if ((Get-Date) -ge $deadline) { throw 'Docker engine did not start' }
+    Start-Sleep -Seconds 2
+}
 docker version
 docker run --detach --isolation=process --name $client --hostname $client --user ContainerAdministrator --volume "$($files.FullName):C:\dcom:ro" $image powershell -NoProfile -Command 'Start-Sleep -Seconds 900'
 try {

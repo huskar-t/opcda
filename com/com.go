@@ -229,7 +229,7 @@ type InitConfig struct {
 
 func DefaultInitConfig() *InitConfig {
 	return &InitConfig{
-		AuthLevel:    RPC_C_AUTHN_LEVEL_NONE,
+		AuthLevel:    RPC_C_AUTHN_LEVEL_PKT_INTEGRITY,
 		ImpLevel:     RPC_C_IMP_LEVEL_IMPERSONATE,
 		Capabilities: EOAC_NONE,
 	}

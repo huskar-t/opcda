@@ -3,6 +3,7 @@ package opcda
 import (
 	"errors"
 	"fmt"
+	"syscall"
 	"time"
 	"unsafe"
 
@@ -96,19 +97,19 @@ func getClsID(progID, node string, location com.CLSCTX) (clsid *windows.GUID, er
 		if err == nil {
 			return clsid, nil
 		}
-		errorList = append(errorList, fmt.Errorf("get clsid from server list v2 error: %v", err))
+		errorList = append(errorList, fmt.Errorf("get clsid from server list v2 error: %w", err))
 		// try v1
 		clsid, err = getClsIDFromServerListV1(progID, node, location)
 		if err == nil {
 			return clsid, nil
 		}
-		errorList = append(errorList, fmt.Errorf("get clsid from server list v1 error: %v", err))
+		errorList = append(errorList, fmt.Errorf("get clsid from server list v1 error: %w", err))
 		// try get clsid from windows reg
 		clsid, err = getClsIDFromReg(progID, node)
 		if err == nil {
 			return clsid, nil
 		}
-		errorList = append(errorList, fmt.Errorf("get clsid from reg error: %v", err))
+		errorList = append(errorList, fmt.Errorf("get clsid from reg error: %w", err))
 		return nil, errors.Join(errorList...)
 	}
 }
@@ -187,19 +188,19 @@ func GetOPCServers(node string) ([]*ServerInfo, error) {
 	if err == nil {
 		return result, nil
 	}
-	errorList = append(errorList, fmt.Errorf("get servers from opc server list v2 error: %v", err))
+	errorList = append(errorList, fmt.Errorf("get servers from opc server list v2 error: %w", err))
 	// try v1
 	result, err = getServersFromOpcServerListV1(node)
 	if err == nil {
 		return result, nil
 	}
-	errorList = append(errorList, fmt.Errorf("get servers from opc server list v1 error: %v", err))
+	errorList = append(errorList, fmt.Errorf("get servers from opc server list v1 error: %w", err))
 	// try windows reg
 	result, err = getServersFromReg(node)
 	if err == nil {
 		return result, nil
 	}
-	errorList = append(errorList, fmt.Errorf("get servers from reg error: %v", err))
+	errorList = append(errorList, fmt.Errorf("get servers from reg error: %w", err))
 	return nil, errors.Join(errorList...)
 }
 
@@ -220,21 +221,9 @@ func getServersFromOpcServerListV2(node string) ([]*ServerInfo, error) {
 		return nil, NewOPCWrapperError("enum classes of categories with IOPCServerListV2", err)
 	}
 	defer iEnum.Release()
-	var result []*ServerInfo
-	for {
-		var classID windows.GUID
-		var actual uint32
-		err = iEnum.Next(1, &classID, &actual)
-		if err != nil {
-			break
-		}
-		server, err := getServer(sl, &classID)
-		if err != nil {
-			return nil, NewOPCWrapperError("IOPCServerListV2 getServer", err)
-		}
-		result = append(result, server)
-	}
-	return result, nil
+	return collectServers("IOPCServerListV2", iEnum.Next, func(id *windows.GUID) (*ServerInfo, error) {
+		return getServer(sl, id)
+	})
 }
 
 func getServersFromOpcServerListV1(node string) ([]*ServerInfo, error) {
@@ -254,21 +243,31 @@ func getServersFromOpcServerListV1(node string) ([]*ServerInfo, error) {
 		return nil, NewOPCWrapperError("enum classes of categories with IOPCServerListV1", err)
 	}
 	defer iEnum.Release()
+	return collectServers("IOPCServerListV1", iEnum.Next, func(id *windows.GUID) (*ServerInfo, error) {
+		return getServerV1(sl, id)
+	})
+}
+
+// Next returns S_FALSE at the end of a COM enumeration. Other failures
+// must reach the caller so it can try the remaining discovery methods.
+func collectServers(version string, next func(uint32, *windows.GUID, *uint32) error, resolve func(*windows.GUID) (*ServerInfo, error)) ([]*ServerInfo, error) {
 	var result []*ServerInfo
 	for {
-		var classID windows.GUID
-		var actual uint32
-		err = iEnum.Next(1, &classID, &actual)
-		if err != nil {
-			break
+		var id windows.GUID
+		var fetched uint32
+		err := next(1, &id, &fetched)
+		if errors.Is(err, syscall.Errno(1)) { // S_FALSE
+			return result, nil
 		}
-		server, err := getServerV1(sl, &classID)
 		if err != nil {
-			return nil, NewOPCWrapperError("IOPCServerListV1 getServer", err)
+			return nil, NewOPCWrapperError(version+" Next", err)
+		}
+		server, err := resolve(&id)
+		if err != nil {
+			return nil, NewOPCWrapperError(version+" getServer", err)
 		}
 		result = append(result, server)
 	}
-	return result, nil
 }
 
 func getServersFromReg(node string) ([]*ServerInfo, error) {
@@ -279,7 +278,10 @@ func getServersFromReg(node string) ([]*ServerInfo, error) {
 		return nil, err
 	}
 	defer hKey.Close()
-	tsKeys, _ := hKey.ReadSubKeyNames(-1)
+	tsKeys, err := hKey.ReadSubKeyNames(-1)
+	if err != nil {
+		return nil, NewOPCWrapperError("ReadSubKeyNames", err)
+	}
 	for _, tsKey := range tsKeys {
 		info := getServersFromKey(hKey, tsKey)
 		if info != nil {

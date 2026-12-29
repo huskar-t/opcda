@@ -3,6 +3,7 @@ package opcda
 import (
 	"os"
 	"runtime"
+	"syscall"
 	"testing"
 	"time"
 
@@ -23,6 +24,12 @@ func TestRemoteDCOM(t *testing.T) {
 
 	t.Logf("Connecting to %s from %s", host, runtime.GOARCH)
 	servers, err := getServersFromOpcServerListV2(host)
+	if os.Getenv("OPCDA_TEST_AUTH") == "none" {
+		require.ErrorIs(t, err, syscall.Errno(0x80070005))
+		require.ErrorContains(t, err, "enum classes of categories")
+		t.Log("Anonymous OPCEnum call rejected as expected", err)
+		return
+	}
 	require.NoError(t, err, "OPCEnum enumeration")
 	clsid, err := getClsIDFromServerListV2(TestProgID, host, com.CLSCTX_REMOTE_SERVER)
 	require.NoError(t, err, "OPCEnum CLSIDFromProgID")

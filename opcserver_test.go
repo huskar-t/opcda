@@ -26,6 +26,18 @@ const TestWriteErrorItem = "Write Error.Int4"
 const TestReadErrorItem = "Write Only.Int4"
 
 func TestMain(m *testing.M) {
+	// The DCOM negative control runs in a separate process because COM
+	// security can only be initialized once per process.
+	if os.Getenv("OPCDA_TEST_REMOTE_HOST") != "" && os.Getenv("OPCDA_TEST_AUTH") == "none" {
+		cfg := com.DefaultInitConfig()
+		cfg.AuthLevel = com.RPC_C_AUTHN_LEVEL_NONE
+		if err := com.InitializeWithConfig(cfg); err != nil {
+			panic(err)
+		}
+		code := m.Run()
+		com.Uninitialize()
+		os.Exit(code)
+	}
 	err := com.Initialize()
 	if err != nil {
 		panic(err)
