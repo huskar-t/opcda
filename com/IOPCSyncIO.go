@@ -1,6 +1,7 @@
 package com
 
 import (
+	"fmt"
 	"syscall"
 	"time"
 	"unsafe"
@@ -52,8 +53,8 @@ func (sl *IOPCSyncIO) Read(source OPCDATASOURCE, serverHandles []uint32) ([]*Ite
 	if len(serverHandles) == 0 {
 		return nil, nil, syscall.Errno(windows.E_INVALIDARG)
 	}
-	var pErrors unsafe.Pointer
-	var pValues unsafe.Pointer
+	pErrors := newCOMOutput[unsafe.Pointer]()
+	pValues := newCOMOutput[unsafe.Pointer]()
 	count := len(serverHandles)
 	r0, _, _ := syscall.SyscallN(
 		sl.Vtbl().Read,
@@ -61,23 +62,29 @@ func (sl *IOPCSyncIO) Read(source OPCDATASOURCE, serverHandles []uint32) ([]*Ite
 		uintptr(source),
 		uintptr(count),
 		uintptr(unsafe.Pointer(&serverHandles[0])),
-		uintptr(unsafe.Pointer(&pValues)),
-		uintptr(unsafe.Pointer(&pErrors)),
+		uintptr(unsafe.Pointer(pValues)),
+		uintptr(unsafe.Pointer(pErrors)),
 	)
 	if int32(r0) < 0 {
 		return nil, nil, syscall.Errno(r0)
 	}
-	defer CoTaskMemFree(pErrors)
-	defer CoTaskMemFree(pValues)
-	states := unsafe.Slice((*TagOPCITEMSTATE)(pValues), count)
+	defer CoTaskMemFree(*pErrors)
+	defer CoTaskMemFree(*pValues)
+	if *pValues == nil {
+		return nil, nil, fmt.Errorf("Read returned no item states")
+	}
+	states := unsafe.Slice((*TagOPCITEMSTATE)(*pValues), count)
 	defer func() {
 		for i := range states {
 			_ = states[i].VDataValue.Clear()
 		}
 	}()
+	if *pErrors == nil {
+		return nil, nil, fmt.Errorf("Read returned no item statuses")
+	}
 	errors := make([]int32, count)
 	returnValues := make([]*ItemState, count)
-	statuses := unsafe.Slice((*int32)(pErrors), count)
+	statuses := unsafe.Slice((*int32)(*pErrors), count)
 	for i, status := range statuses {
 		errors[i] = status
 		if status < 0 {

@@ -84,6 +84,17 @@ func TestSyncReadPreservesBatchOnConversionFailure(t *testing.T) {
 	require.Equal(t, []int32{0, -2147352571, -2147024809, 1}, results)
 }
 
+func TestSyncReadRejectsMissingResults(t *testing.T) {
+	vt := &IOPCSyncIOVtbl{Read: syscall.NewCallback(func(_, _, _, _, _, _ uintptr) uintptr {
+		return S_OK
+	})}
+	syncIO := &IOPCSyncIO{IUnknown: &IUnknown{LpVtbl: (*[1024]uintptr)(unsafe.Pointer(vt))}}
+	values, statuses, err := syncIO.Read(1, []uint32{1})
+	require.Error(t, err)
+	require.Nil(t, values)
+	require.Nil(t, statuses)
+}
+
 func TestGetItemPropertiesPreservesBatchOnConversionFailure(t *testing.T) {
 	values, statuses := allocateReadResults[VARIANT](t)
 	*values = [4]VARIANT{{VT: VT_I4, Val: 42}, multidimensionalVariant(t), {}, {VT: VT_I4, Val: 17}}
