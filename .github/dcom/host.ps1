@@ -62,7 +62,7 @@ try {
     $aliasFile = "$env:PUBLIC\opcda-alias.xml"
     Copy-Item "$PSScriptRoot\..\workflows\alias.xml" $aliasFile
     reg.exe add $options /v DefaultConfig /t REG_SZ /d $aliasFile /f
-    reg.exe add $options /v LoadOnStartup /t REG_DWORD /d 1 /f
+    reg.exe add $options /v LoadOnStartup /t REG_SZ /d "1" /f
     reg.exe query $options /v DefaultConfig
     reg.exe query $options /v LoadOnStartup
 
