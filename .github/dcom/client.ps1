@@ -11,14 +11,12 @@ if ($proc.ExitCode -ne 0) {
     Get-Content C:\core.log -Tail 30
     throw "Client OPC Core installation failed $($proc.ExitCode)"
 }
-$secure = ConvertTo-SecureString $password -AsPlainText -Force
-New-LocalUser -Name $user -Password $secure | Out-Null
-$credential = [pscredential]::new("$env:COMPUTERNAME\$user", $secure)
 $env:OPCDA_TEST_REMOTE_HOST = $serverIP
 foreach ($arch in 'amd64','386') {
-    $proc = Start-Process "C:\dcom\opcda-$arch.exe" -ArgumentList '-test.v -test.run ^TestRemoteDCOM$ -test.timeout 90s' -Credential $credential -WorkingDirectory 'C:\' -RedirectStandardOutput C:\out.txt -RedirectStandardError C:\err.txt -Wait -PassThru
-    Get-Content C:\out.txt,C:\err.txt
-    if ($proc.ExitCode -ne 0 -or !(Select-String -Path C:\out.txt -SimpleMatch '--- PASS: TestRemoteDCOM')) {
-        throw "DCOM test failed for $arch (exit $($proc.ExitCode))"
+    $password | C:\dcom\opcda-netonly.exe $user $serverName "C:\dcom\opcda-$arch.exe"
+    $code = $LASTEXITCODE
+    Get-Content C:\result.txt
+    if ($code -ne 0 -or !(Select-String -Path C:\result.txt -SimpleMatch '--- PASS: TestRemoteDCOM')) {
+        throw "DCOM test failed for $arch (exit $code)"
     }
 }
