@@ -33,8 +33,11 @@ func runRemoteTests(m *testing.M) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
-	defer com.Uninitialize()
-	return m.Run()
+	code := m.Run()
+	fmt.Println("Uninitializing remote COM")
+	com.Uninitialize()
+	fmt.Println("Remote COM uninitialized")
+	return code
 }
 
 // Run on a separate Windows client. Check OPCEnum directly so a successful

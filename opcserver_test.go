@@ -7,6 +7,7 @@ import (
 	"sort"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/huskar-t/opcda/com"
 	"github.com/stretchr/testify/assert"
@@ -505,6 +506,13 @@ func testRemoteShutdown(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		t.Fatal("timed out waiting for the remote shutdown callback")
 	}
+
+	// The simulator can exit before releasing its marshaled reference to
+	// this callback. Disconnect the locally owned callback stub so COM
+	// can tear down the client apartment after this test.
+	disconnect := windows.NewLazySystemDLL("ole32.dll").NewProc("CoDisconnectObject")
+	hr, _, _ := disconnect.Call(uintptr(unsafe.Pointer(server.event)), 0)
+	require.Zero(t, uint32(hr), "CoDisconnectObject on shutdown callback")
 
 	require.Eventually(t, func() bool {
 		_, err := os.Stat(filepath.Join(signals, "restart-complete"))
