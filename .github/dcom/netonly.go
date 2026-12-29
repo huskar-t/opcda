@@ -3,10 +3,8 @@
 package main
 
 import (
-	"bufio"
 	"fmt"
 	"os"
-	"strings"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -20,7 +18,7 @@ func main() {
 }
 
 func run() error {
-	password, err := bufio.NewReader(os.Stdin).ReadString('\n')
+	password, err := os.ReadFile("C:\\dcom\\credential")
 	if err != nil {
 		return err
 	}
@@ -39,7 +37,7 @@ func run() error {
 	result, _, err := create.Call(
 		uintptr(unsafe.Pointer(windows.StringToUTF16Ptr(os.Args[1]))),
 		uintptr(unsafe.Pointer(windows.StringToUTF16Ptr(os.Args[2]))),
-		uintptr(unsafe.Pointer(windows.StringToUTF16Ptr(strings.TrimSpace(password)))),
+		uintptr(unsafe.Pointer(windows.StringToUTF16Ptr(string(password)))),
 		netCredentialsOnly, 0, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr(cmd))),
 		windows.CREATE_UNICODE_ENVIRONMENT|windows.CREATE_NO_WINDOW, uintptr(unsafe.Pointer(env)), 0,
 		uintptr(unsafe.Pointer(&si)), uintptr(unsafe.Pointer(&pi)))

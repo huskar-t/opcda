@@ -4,7 +4,7 @@ $started = Get-Date
 $client = 'opc-client'
 $image = 'mcr.microsoft.com/windows/servercore:ltsc2022'
 $user = 'OpcTest'
-$password = 'Aa1!' + [guid]::NewGuid().ToString('N')
+$password = 'Aa1!' + [guid]::NewGuid().ToString('N').Substring(0, 24)
 Write-Host "::add-mask::$password"
 $files = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\dcom"
 Copy-Item "$env:RUNNER_TEMP\opcda-*.exe","$PSScriptRoot\client.ps1" $files
@@ -57,7 +57,10 @@ try {
     Restart-Service OpcEnum
     Start-Service 'MatrikonOPC Server for Simulation and Testing'
     Get-Service *OPC* | Format-Table
-    $password | docker exec -i $client powershell -NoProfile -ExecutionPolicy Bypass -File C:\dcom\client.ps1 $serverIP $env:COMPUTERNAME $user
+    # Share the one-time password as raw ASCII on the read-only test mount.
+    # Avoid shell pipeline encoding differences between pwsh and Windows PowerShell.
+    [IO.File]::WriteAllText("$files\credential", $password, [Text.Encoding]::ASCII)
+    docker exec $client powershell -NoProfile -ExecutionPolicy Bypass -File C:\dcom\client.ps1 $serverIP $env:COMPUTERNAME $user
 } catch {
     foreach ($key in 'MachineAccessRestriction','MachineLaunchRestriction') {
         $data = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Ole').$key
@@ -73,5 +76,6 @@ try {
     Get-WinEvent -FilterHashtable @{LogName='System';ProviderName='Microsoft-Windows-DistributedCOM';StartTime=$started} -MaxEvents 8 -ErrorAction SilentlyContinue | Format-List Id,Message
     throw
 } finally {
+    Remove-Item "$files\credential" -ErrorAction SilentlyContinue
     docker rm -f $client
 }

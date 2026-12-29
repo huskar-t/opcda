@@ -1,6 +1,5 @@
 param($serverIP, $serverName, $user)
 $ErrorActionPreference = 'Stop'
-$password = [Console]::ReadLine()
 Add-Content "$env:windir\System32\drivers\etc\hosts" "$serverIP $serverName" -Encoding ascii
 $rpc = [Net.Sockets.TcpClient]::new()
 if (!$rpc.ConnectAsync($serverIP, 135).Wait(10000)) { throw "RPC endpoint unreachable" }
@@ -18,7 +17,7 @@ foreach ($arch in 'amd64','386') {
         Write-Host "Testing $arch DCOM with $auth authentication"
         $env:OPCDA_TEST_AUTH = $auth
         $env:OPCDA_TEST_LOG = "C:\Windows\Temp\$arch-$auth.log"
-        $password | C:\dcom\opcda-netonly.exe $user $serverName "C:\dcom\opcda-$arch.exe"
+        C:\dcom\opcda-netonly.exe $user $serverName "C:\dcom\opcda-$arch.exe"
         $code = $LASTEXITCODE
         Get-Content $env:OPCDA_TEST_LOG
         if ($code -ne 0 -or !(Select-String -Path $env:OPCDA_TEST_LOG -SimpleMatch '--- PASS: TestRemoteDCOM')) {
