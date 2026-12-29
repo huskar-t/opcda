@@ -1,0 +1,59 @@
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+$started = Get-Date
+$client = 'opc-client'
+$image = 'mcr.microsoft.com/windows/servercore:ltsc2022'
+$user = 'OpcTest'
+$password = 'Aa1!' + [guid]::NewGuid().ToString('N')
+Write-Host "::add-mask::$password"
+$files = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\dcom"
+Copy-Item "$env:RUNNER_TEMP\opcda-*.exe","$PSScriptRoot\client.ps1" $files
+
+function Get-Installer($name, $path, $digest) {
+    $base = 'https://github.com/huskar-t/opcdatest/releases/download/simulation'
+    Invoke-WebRequest "$base/$name" -OutFile $path
+    if ((Get-FileHash $path).Hash -ne $digest) { throw "Checksum mismatch for $name" }
+}
+
+docker version
+docker run --detach --isolation=process --name $client --hostname $client --user ContainerAdministrator --volume "$($files.FullName):C:\dcom:ro" $image powershell -NoProfile -Command 'Start-Sleep -Seconds 900'
+try {
+    $net = (docker inspect $client | ConvertFrom-Json)[0].NetworkSettings.Networks.nat
+    if (!$net.IPAddress -or !$net.Gateway) { throw 'Missing Docker NAT endpoint' }
+    $serverIP = $net.Gateway
+    $clientIP = $net.IPAddress
+    Write-Host "DCOM client $clientIP -> host $serverIP"
+    New-NetFirewallRule -DisplayName 'OPC test RPC' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 135,'49152-65535' -RemoteAddress $clientIP | Out-Null
+    Add-Content "$env:windir\System32\drivers\etc\hosts" "$clientIP $client" -Encoding ascii
+    New-LocalUser -Name $user -Password (ConvertTo-SecureString $password -AsPlainText -Force) | Out-Null
+    Add-LocalGroupMember -Group 'Distributed COM Users' -Member $user
+
+    Get-Installer 'OPC.Core.Components.Redistributable.x64.3.00.108.msi' "$files\core.msi" 'd3ba2f2614f698f86889d88cd7174b761e5ed5f3898d03e99d1ac3b7414140cd'
+    Get-Installer 'MatrikonOPCSimulation.exe' "$env:RUNNER_TEMP\sim.exe" 'b62eea74638bbce46199fe78594fa33887b087672c82cdabfa8b037d565c0cd1'
+    $proc = Start-Process msiexec.exe -ArgumentList "/i $files\core.msi /qn /norestart" -Wait -PassThru
+    if ($proc.ExitCode -ne 0) { throw "Host OPC Core installation failed $($proc.ExitCode)" }
+    $proc = Start-Process "$env:RUNNER_TEMP\sim.exe" -ArgumentList '/S' -Wait -PassThru
+    if ($proc.ExitCode -ne 0) { throw "Matrikon installation failed $($proc.ExitCode)" }
+
+    # Only the disposable runner is changed. Keep local access and remove
+    # remote access for ANONYMOUS LOGON if granted by the image.
+    $ole = 'HKLM:\SOFTWARE\Microsoft\Ole'
+    $acl = [System.Security.AccessControl.RawSecurityDescriptor]::new((Get-ItemProperty $ole).MachineAccessRestriction, 0)
+    foreach ($ace in $acl.DiscretionaryAcl) {
+        if ($ace.AceType -eq 'AccessAllowed' -and $ace.SecurityIdentifier.Value -eq 'S-1-5-7') {
+            $ace.AccessMask = $ace.AccessMask -band (-bnot 4)
+        }
+    }
+    $bytes = [byte[]]::new($acl.BinaryLength)
+    $acl.GetBinaryForm($bytes, 0)
+    Set-ItemProperty $ole -Name MachineAccessRestriction -Value $bytes
+    Restart-Service OpcEnum
+    Start-Service 'MatrikonOPC Server for Simulation and Testing'
+    Get-Service *OPC* | Format-Table
+    $password | docker exec -i $client powershell -NoProfile -ExecutionPolicy Bypass -File C:\dcom\client.ps1 $serverIP $env:COMPUTERNAME $user
+} catch {
+    Get-WinEvent -FilterHashtable @{LogName='System';ProviderName='Microsoft-Windows-DistributedCOM';StartTime=$started} -MaxEvents 8 -ErrorAction SilentlyContinue | Format-List Id,Message
+    throw
+} finally {
+    docker rm -f $client
+}
