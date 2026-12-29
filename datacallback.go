@@ -115,7 +115,6 @@ func DataOnDataChange(this unsafe.Pointer, dwTransid uint32, hGroup uint32, hrMa
 			var err error
 			values[i], err = variant.ValueWithError()
 			if err != nil {
-				const dispETypeMismatch = -2147352571 // 0x80020005
 				errors[i] = dispETypeMismatch
 			}
 		}
@@ -168,7 +167,6 @@ func DataOnReadComplete(this unsafe.Pointer, dwTransid uint32, hGroup uint32, hr
 			var err error
 			values[i], err = variant.ValueWithError()
 			if err != nil {
-				const dispETypeMismatch = -2147352571 // 0x80020005
 				errors[i] = dispETypeMismatch
 			}
 		}

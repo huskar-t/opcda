@@ -35,6 +35,21 @@ func TestOPCError_Error(t *testing.T) {
 			want: "OPCError [0xc0040001]: The value of the handle is invalid",
 		},
 		{
+			name: "type mismatch without a server message",
+			fields: fields{
+				ErrorCode: -2147352571, // DISP_E_TYPEMISMATCH
+			},
+			want: "OPCError [0x80020005]: The client could not convert the returned value",
+		},
+		{
+			name: "type mismatch with a server message",
+			fields: fields{
+				ErrorCode:    -2147352571,
+				ErrorMessage: "Server-specific type mismatch",
+			},
+			want: "OPCError [0x80020005]: Server-specific type mismatch",
+		},
+		{
 			name: "TestOPCError_Error",
 			fields: fields{
 				ErrorCode:    int32(-1),

@@ -19,7 +19,10 @@ func (e *OPCError) Error() string {
 	return fmt.Errorf("OPCError [0x%x]: %s", uint32(e.ErrorCode), e.ErrorMessage).Error()
 }
 
+const dispETypeMismatch int32 = -2147352571 // 0x80020005
+
 var opcErrors = map[int32]string{
+	dispETypeMismatch:         "The client could not convert the returned value",
 	int32(OPCInvalidHandle):   "The value of the handle is invalid",
 	int32(OPCBadType):         "The server cannot convert the data between the specified format/ requested data type and the canonical data type",
 	int32(OPCPublic):          "The requested operation cannot be done on a public group",
