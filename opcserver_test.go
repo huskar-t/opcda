@@ -348,6 +348,21 @@ func TestOpcServer_GetItemProperties(t *testing.T) {
 	t.Log(properties)
 }
 
+func TestOpcServer_GetItemPropertiesPartialSuccess(t *testing.T) {
+	server, err := Connect(TestProgID, TestHost)
+	require.NoError(t, err)
+	defer server.Disconnect()
+	ids, _, _, err := server.QueryAvailableProperties(TestPropertyItem)
+	require.NoError(t, err)
+	require.NotEmpty(t, ids)
+	values, errs, err := server.GetItemProperties(TestPropertyItem, []uint32{ids[0], 0xffffffff})
+	require.NoError(t, err)
+	require.Len(t, values, 2)
+	require.Len(t, errs, 2)
+	require.NoError(t, errs[0])
+	require.Error(t, errs[1])
+}
+
 // LookupItemIDs The simulator does not support
 func TestOpcServer_LookupItemIDs(t *testing.T) {
 	server, err := Connect(TestProgID, TestHost)
