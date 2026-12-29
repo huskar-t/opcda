@@ -173,22 +173,22 @@ func (sl *IOPCItemMgt) RemoveItems(phServer []uint32) ([]int32, error) {
 		return nil, syscall.Errno(windows.E_INVALIDARG)
 	}
 	dwCount := uint32(len(phServer))
-	var pErrors unsafe.Pointer
+	pErrors := newCOMOutput[unsafe.Pointer]()
 	r0, _, _ := syscall.SyscallN(
 		sl.Vtbl().RemoveItems,
 		uintptr(unsafe.Pointer(sl.IUnknown)),
 		uintptr(dwCount),
 		uintptr(unsafe.Pointer(&phServer[0])),
-		uintptr(unsafe.Pointer(&pErrors)),
+		uintptr(unsafe.Pointer(pErrors)),
 	)
 	if int32(r0) < 0 {
 		return nil, syscall.Errno(r0)
 	}
-	if pErrors == nil {
+	if *pErrors == nil {
 		return nil, fmt.Errorf("RemoveItems returned no per-item results")
 	}
-	defer CoTaskMemFree(pErrors)
-	return append([]int32(nil), unsafe.Slice((*int32)(pErrors), dwCount)...), nil
+	defer CoTaskMemFree(*pErrors)
+	return append([]int32(nil), unsafe.Slice((*int32)(*pErrors), dwCount)...), nil
 }
 
 //        virtual HRESULT STDMETHODCALLTYPE SetActiveState(

@@ -59,11 +59,12 @@ func (sl *IOPCGroupStateMgt) GetState() (pUpdateRate uint32, pActive bool, ppNam
 }
 
 func (sl *IOPCGroupStateMgt) SetState(requestedUpdateRate *uint32, pActive *int32, pTimeBias *int32, pPercentDeadband *float32, pLCID *uint32, phClientGroup *uint32) (pRevisedUpdateRate uint32, err error) {
+	revised := newCOMOutput[uint32]()
 	r0, _, _ := syscall.SyscallN(
 		sl.Vtbl().SetState,
 		uintptr(unsafe.Pointer(sl.IUnknown)),
 		uintptr(unsafe.Pointer(requestedUpdateRate)),
-		uintptr(unsafe.Pointer(&pRevisedUpdateRate)),
+		uintptr(unsafe.Pointer(revised)),
 		uintptr(unsafe.Pointer(pActive)),
 		uintptr(unsafe.Pointer(pTimeBias)),
 		uintptr(unsafe.Pointer(pPercentDeadband)),
@@ -74,7 +75,7 @@ func (sl *IOPCGroupStateMgt) SetState(requestedUpdateRate *uint32, pActive *int3
 		err = hresultError(r0)
 		return
 	}
-	return
+	return *revised, nil
 }
 
 func (sl *IOPCGroupStateMgt) SetName(szName string) error {

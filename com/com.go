@@ -31,6 +31,14 @@ var (
 	procSysStringLen            = modOleaut32.NewProc("SysStringLen")
 )
 
+// COM calls can reenter Go and grow the goroutine stack while native code
+// holds an output address. Return a heap allocation with a stable address.
+//
+//go:noinline
+func newCOMOutput[T any]() *T {
+	return new(T)
+}
+
 func CoTaskMemFree(pv unsafe.Pointer) {
 	if pv == nil {
 		return

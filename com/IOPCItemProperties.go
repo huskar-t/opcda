@@ -79,8 +79,8 @@ func (v *IOPCItemProperties) GetItemProperties(szItemID string, propertyIDs []ui
 	if len(propertyIDs) == 0 {
 		return nil, nil, syscall.Errno(windows.E_INVALIDARG)
 	}
-	var pData unsafe.Pointer
-	var pErrors unsafe.Pointer
+	pData := newCOMOutput[unsafe.Pointer]()
+	pErrors := newCOMOutput[unsafe.Pointer]()
 	var pName *uint16
 	pName, err = syscall.UTF16PtrFromString(szItemID)
 	if err != nil {
@@ -93,21 +93,24 @@ func (v *IOPCItemProperties) GetItemProperties(szItemID string, propertyIDs []ui
 		uintptr(unsafe.Pointer(pName)),
 		uintptr(count),
 		uintptr(unsafe.Pointer(&propertyIDs[0])),
-		uintptr(unsafe.Pointer(&pData)),
-		uintptr(unsafe.Pointer(&pErrors)))
+		uintptr(unsafe.Pointer(pData)),
+		uintptr(unsafe.Pointer(pErrors)))
 	if int32(r0) < 0 {
 		return nil, nil, hresultError(r0)
 	}
-	defer CoTaskMemFree(pData)
-	defer CoTaskMemFree(pErrors)
-	variants := unsafe.Slice((*VARIANT)(pData), count)
+	defer CoTaskMemFree(*pData)
+	defer CoTaskMemFree(*pErrors)
+	if *pData == nil || *pErrors == nil {
+		return nil, nil, fmt.Errorf("GetItemProperties returned incomplete results")
+	}
+	variants := unsafe.Slice((*VARIANT)(*pData), count)
 	defer func() {
 		for i := range variants {
 			_ = variants[i].Clear()
 		}
 	}()
 	ppvData = make([]interface{}, count)
-	ppErrors = append([]int32(nil), unsafe.Slice((*int32)(pErrors), count)...)
+	ppErrors = append([]int32(nil), unsafe.Slice((*int32)(*pErrors), count)...)
 	for i, status := range ppErrors {
 		if status < 0 {
 			continue
