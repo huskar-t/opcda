@@ -1,0 +1,41 @@
+name: Remote DCOM
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  remote:
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, '386']
+    env:
+      CLIENT_ARCH: ${{ matrix.arch }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.20'
+      - name: Build Windows test clients
+        run: |
+          go build -o "$env:RUNNER_TEMP\opcda-netonly.exe" ./.github/dcom/netonly.go
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:GOARCH = $env:CLIENT_ARCH
+          go test -c -o "$env:RUNNER_TEMP\opcda-client.exe" .
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          go test -c -o "$env:RUNNER_TEMP\opcda-com.exe" ./com
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          foreach ($example in Get-ChildItem ./example -Directory) {
+            go build -o "$env:RUNNER_TEMP\opcda-example-$($example.Name).exe" "./example/$($example.Name)"
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+      - name: Test remote OPCEnum and Matrikon from Windows Server Core
+        run: ./.github/dcom/host.ps1

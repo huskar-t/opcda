@@ -41,6 +41,16 @@
 go get github.com/huskar-t/opcda
 ```
 
+## 远程 DCOM 连接
+
+`com.Initialize()` 默认使用包完整性认证（`RPC_C_AUTHN_LEVEL_PKT_INTEGRITY`），该设置影响整个进程。
+需要自定义认证时，用 `com.InitializeWithConfig(cfg)` 替换首次 `com.Initialize()` 调用。
+请在独立进程中对比不同配置。
+
+发现服务器时依次尝试 OPCEnum V2、V1 和注册表。全部失败时，可用 `errors.Is` 和 `errors.As` 检查底层错误。
+注册表回退成功时，OPCEnum 仍可能存在访问问题。如果报错以 `make com object IOPCServer` 开头，
+请核对目标服务器的注册信息以及实际 Windows 账号的远程激活权限。
+
 ## 类型
 
 本客户端提供了以下类型支持：

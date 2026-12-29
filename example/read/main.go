@@ -1,6 +1,7 @@
 package main
 
 import (
+	"flag"
 	"log"
 	"time"
 
@@ -9,12 +10,15 @@ import (
 )
 
 func main() {
+	var host string
+	flag.StringVar(&host, "host", "localhost", "OPC DA server host")
+	flag.Parse()
+
 	err := com.Initialize()
 	if err != nil {
 		panic(err)
 	}
 	defer com.Uninitialize()
-	host := "localhost"
 	progID := "Matrikon.OPC.Simulation.1"
 	tags := []string{
 		"Random.ArrayOfReal8",

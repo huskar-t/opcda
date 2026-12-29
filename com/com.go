@@ -75,12 +75,19 @@ type MULTI_QI struct {
 	Hr   int32 // long
 }
 
+// COM returns a 32-bit HRESULT. The high bits of a 64-bit return
+// register can contain a sign extension and must not affect errors.Is.
+// Preserve S_FALSE for callers that distinguish it from S_OK.
+func hresultError(raw uintptr) error {
+	if code := uint32(raw); code != 0 {
+		return syscall.Errno(code)
+	}
+	return nil
+}
+
 func CoCreateInstanceEx(Clsid *windows.GUID, punkOuter *IUnknown, dwClsCtx CLSCTX, pServerInfo *COSERVERINFO, dwCount uint32, pResults *MULTI_QI) (ret error) {
 	r0, _, _ := syscall.SyscallN(procCoCreateInstanceEx.Addr(), uintptr(unsafe.Pointer(Clsid)), uintptr(unsafe.Pointer(punkOuter)), uintptr(dwClsCtx), uintptr(unsafe.Pointer(pServerInfo)), uintptr(dwCount), uintptr(unsafe.Pointer(pResults)))
-	if r0 != 0 {
-		ret = syscall.Errno(r0)
-	}
-	return
+	return hresultError(r0)
 }
 
 func VariantClear(pvarg *VARIANT) (err error) {
@@ -199,7 +206,7 @@ func MakeCOMObjectEx(hostname string, serverLocation CLSCTX, requestedClass *win
 		return nil, err
 	}
 	if reqInterface.Hr != 0 {
-		return nil, syscall.Errno(reqInterface.Hr)
+		return nil, syscall.Errno(uint32(reqInterface.Hr))
 	}
 	return reqInterface.PItf, nil
 }
@@ -229,7 +236,7 @@ type InitConfig struct {
 
 func DefaultInitConfig() *InitConfig {
 	return &InitConfig{
-		AuthLevel:    RPC_C_AUTHN_LEVEL_NONE,
+		AuthLevel:    RPC_C_AUTHN_LEVEL_PKT_INTEGRITY,
 		ImpLevel:     RPC_C_IMP_LEVEL_IMPERSONATE,
 		Capabilities: EOAC_NONE,
 	}
@@ -279,8 +286,5 @@ func CoInitializeSecurity(authnLevel, impLevel, capabilities uint32) (err error)
 		uintptr(0),
 		uintptr(capabilities),
 		uintptr(0))
-	if r0 != 0 {
-		err = syscall.Errno(r0)
-	}
-	return
+	return hresultError(r0)
 }

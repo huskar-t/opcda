@@ -3,19 +3,28 @@ package opcda
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/huskar-t/opcda/com"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
 )
 
 const TestProgID = "Matrikon.OPC.Simulation.1"
-const TestHost = "localhost"
+
+// Use a fixed expected CLSID because the remote client has no simulator installed.
+const testCLSID = "{F8582CF2-88FB-11D0-B850-00C0F0104305}"
+
+var TestHost = "localhost"
+var testLocation = com.CLSCTX_LOCAL_SERVER
+
 const TestServiceName = "MatrikonOPC Server for Simulation and Testing"
 const TestBoolItem = "Bucket Brigade.Boolean"
 const TestFloatItem = "Bucket Brigade.Real4"
@@ -26,6 +35,11 @@ const TestWriteErrorItem = "Write Error.Int4"
 const TestReadErrorItem = "Write Only.Int4"
 
 func TestMain(m *testing.M) {
+	if host := os.Getenv("OPCDA_TEST_REMOTE_HOST"); host != "" {
+		TestHost = host
+		testLocation = com.CLSCTX_REMOTE_SERVER
+		os.Exit(runRemoteTests(m))
+	}
 	err := com.Initialize()
 	if err != nil {
 		panic(err)
@@ -430,67 +444,101 @@ func TestOPCGroup_AddItems_Success(t *testing.T) {
 	t.Log(ts)
 }
 
-// Can be tested manually, but cannot be tested automatically
 func TestOPCServer_RegisterServerShutDown(t *testing.T) {
-	server, err := Connect(TestProgID, TestHost)
-	assert.NoError(t, err)
-	defer func() {
-		err = server.Disconnect()
-		// error expected here because service is stopped in the test
-		assert.Error(t, err)
-	}()
-	ch := make(chan string, 1)
-	err = server.RegisterServerShutDown(ch)
-	assert.NoError(t, err)
-	done := make(chan struct{})
-	go func() {
-		manager, err := mgr.Connect()
-		assert.NoError(t, err)
-		defer func() {
-			err = manager.Disconnect()
-			assert.NoError(t, err)
-		}()
-		serviceObj, err := manager.OpenService(TestServiceName)
-		assert.NoError(t, err)
-		defer func() {
-			err = serviceObj.Close()
-			assert.NoError(t, err)
-		}()
-		defer func() {
-			for i := 0; i < 10; i++ {
-				time.Sleep(time.Second)
-				status, err := serviceObj.Query()
-				assert.NoError(t, err)
-				t.Log(status.State)
-				if status.State == svc.Stopped {
-					err = serviceObj.Start()
-					assert.NoError(t, err)
-					break
-				}
-			}
-			close(done)
-		}()
-		_, err = serviceObj.Control(svc.Stop)
-		assert.NoError(t, err)
+	if testLocation == com.CLSCTX_REMOTE_SERVER {
+		testRemoteShutdown(t)
+		return
+	}
 
-		t.Logf("Service %s stopped", TestServiceName)
+	manager, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT)
+	require.NoError(t, err)
+	defer windows.CloseServiceHandle(manager)
+	handle, err := windows.OpenService(manager, windows.StringToUTF16Ptr(TestServiceName),
+		windows.SERVICE_QUERY_STATUS|windows.SERVICE_START|windows.SERVICE_STOP)
+	require.NoError(t, err)
+	service := &mgr.Service{Name: TestServiceName, Handle: handle}
+	defer service.Close()
+
+	server, err := Connect(TestProgID, TestHost)
+	require.NoError(t, err)
+	// After restart the subscription belongs to the previous server process.
+	defer func() { assert.Error(t, server.Disconnect()) }()
+	ch := make(chan string, 1)
+	require.NoError(t, server.RegisterServerShutDown(ch))
+	_, err = service.Control(svc.Stop)
+	require.NoError(t, err)
+	waitFor := func(state svc.State) {
+		require.Eventually(t, func() bool {
+			status, err := service.Query()
+			return err == nil && status.State == state
+		}, 30*time.Second, 250*time.Millisecond, "waiting for simulator state %v", state)
+	}
+	defer func() {
+		waitFor(svc.Stopped)
+		require.NoError(t, service.Start())
+		waitFor(svc.Running)
 	}()
 	select {
 	case reason := <-ch:
 		t.Log(reason)
+	case <-time.After(20 * time.Second):
+		t.Fatal("timed out waiting for the server shutdown callback")
 	}
-	<-done
+}
+
+// The host restarts the simulator after the remote client has subscribed.
+func testRemoteShutdown(t *testing.T) {
+	t.Helper()
+	signals := os.Getenv("OPCDA_TEST_SIGNALS")
+	require.NotEmpty(t, signals)
+
+	server, err := Connect(TestProgID, TestHost)
+	require.NoError(t, err)
+	defer server.Disconnect()
+
+	ch := make(chan string, 1)
+	require.NoError(t, server.RegisterServerShutDown(ch))
+	require.NoError(t, os.WriteFile(filepath.Join(signals, "restart-request"), nil, 0600))
+
+	select {
+	case reason := <-ch:
+		t.Log("Remote shutdown callback received", reason)
+	case <-time.After(30 * time.Second):
+		t.Fatal("timed out waiting for the remote shutdown callback")
+	}
+
+	// The simulator can exit before releasing its marshaled reference to
+	// this callback. Disconnect the locally owned callback stub so COM
+	// can tear down the client apartment after this test.
+	disconnect := windows.NewLazySystemDLL("ole32.dll").NewProc("CoDisconnectObject")
+	hr, _, _ := disconnect.Call(uintptr(unsafe.Pointer(server.event)), 0)
+	require.Zero(t, uint32(hr), "CoDisconnectObject on shutdown callback")
+
+	require.Eventually(t, func() bool {
+		_, err := os.Stat(filepath.Join(signals, "restart-complete"))
+		return err == nil
+	}, 40*time.Second, 250*time.Millisecond, "waiting for the host to restart the simulator")
+	recovered, err := Connect(TestProgID, TestHost)
+	require.NoError(t, err)
+	require.NoError(t, recovered.Disconnect())
+}
+
+func registryTestNode(t *testing.T) string {
+	t.Helper()
+	if testLocation == com.CLSCTX_REMOTE_SERVER {
+		return TestHost
+	}
+	name, err := windows.ComputerName()
+	require.NoError(t, err)
+	return name
 }
 
 func Test_getClsIDFromReg(t *testing.T) {
-	id, err := windows.GUIDFromString(TestProgID)
+	id, err := windows.GUIDFromString(testCLSID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	localNode, err := windows.ComputerName()
-	if err != nil {
-		t.Fatal(err)
-	}
+	node := registryTestNode(t)
 	type args struct {
 		progID string
 		node   string
@@ -506,7 +554,7 @@ func Test_getClsIDFromReg(t *testing.T) {
 			name: "normal",
 			args: args{
 				progID: TestProgID,
-				node:   localNode,
+				node:   node,
 			},
 			want:    &id,
 			wantErr: assert.NoError,
@@ -524,7 +572,7 @@ func Test_getClsIDFromReg(t *testing.T) {
 			name: "wrong progID",
 			args: args{
 				progID: "wrong",
-				node:   localNode,
+				node:   node,
 			},
 			want:    nil,
 			wantErr: assert.Error,
@@ -543,7 +591,7 @@ func Test_getClsIDFromReg(t *testing.T) {
 }
 
 func Test_getClsIDFromServerList(t *testing.T) {
-	id, err := windows.GUIDFromString(TestProgID)
+	id, err := windows.GUIDFromString(testCLSID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -563,7 +611,7 @@ func Test_getClsIDFromServerList(t *testing.T) {
 			args: args{
 				progID:   TestProgID,
 				node:     TestHost,
-				location: com.CLSCTX_LOCAL_SERVER,
+				location: testLocation,
 			},
 			want:    &id,
 			wantErr: assert.NoError,
@@ -573,7 +621,7 @@ func Test_getClsIDFromServerList(t *testing.T) {
 			args: args{
 				progID:   "InvalidProgID",
 				node:     TestHost,
-				location: com.CLSCTX_LOCAL_SERVER,
+				location: testLocation,
 			},
 			want:    nil,
 			wantErr: assert.Error,
@@ -601,7 +649,7 @@ func Test_getClsIDFromServerList(t *testing.T) {
 }
 
 func Test_getClsIDFromServerListV1(t *testing.T) {
-	id, err := windows.GUIDFromString(TestProgID)
+	id, err := windows.GUIDFromString(testCLSID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -621,7 +669,7 @@ func Test_getClsIDFromServerListV1(t *testing.T) {
 			args: args{
 				progID:   TestProgID,
 				node:     TestHost,
-				location: com.CLSCTX_LOCAL_SERVER,
+				location: testLocation,
 			},
 			want:    &id,
 			wantErr: assert.NoError,
@@ -631,7 +679,7 @@ func Test_getClsIDFromServerListV1(t *testing.T) {
 			args: args{
 				progID:   "InvalidProgID",
 				node:     TestHost,
-				location: com.CLSCTX_LOCAL_SERVER,
+				location: testLocation,
 			},
 			want:    nil,
 			wantErr: assert.Error,
@@ -659,11 +707,8 @@ func Test_getClsIDFromServerListV1(t *testing.T) {
 }
 
 func Test_getServersFromReg(t *testing.T) {
-	localNode, err := windows.ComputerName()
-	if err != nil {
-		t.Fatal(err)
-	}
-	servers, err := getServersFromReg(localNode)
+	node := registryTestNode(t)
+	servers, err := getServersFromReg(node)
 	assert.NoError(t, err)
 	assert.NotEmpty(t, servers)
 	for _, server := range servers {

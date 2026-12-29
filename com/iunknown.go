@@ -37,10 +37,7 @@ func (v *IUnknown) Vtbl() *IUnknownVtbl {
 // );
 func (v *IUnknown) QueryInterface(riid *windows.GUID, ppvObject unsafe.Pointer) (ret error) {
 	r0, _, _ := syscall.SyscallN(v.Vtbl().QueryInterface, uintptr(unsafe.Pointer(v)), uintptr(unsafe.Pointer(riid)), uintptr(ppvObject))
-	if r0 != 0 {
-		ret = syscall.Errno(r0)
-	}
-	return
+	return hresultError(r0)
 }
 
 // Release
