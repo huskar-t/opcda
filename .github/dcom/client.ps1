@@ -1,4 +1,4 @@
-param($serverIP, $serverName, $user)
+param($serverIP, $serverName, $user, $arch)
 $ErrorActionPreference = 'Stop'
 Add-Content "$env:windir\System32\drivers\etc\hosts" "$serverIP $serverName" -Encoding ascii
 $rpc = [Net.Sockets.TcpClient]::new()
@@ -11,19 +11,23 @@ if ($proc.ExitCode -ne 0) {
     throw "Client OPC Core installation failed $($proc.ExitCode)"
 }
 $env:OPCDA_TEST_REMOTE_HOST = $serverIP
+C:\dcom\opcda-com.exe -test.v
+if ($LASTEXITCODE -ne 0) { throw 'COM tests failed' }
+
 $failed = $false
-foreach ($arch in 'amd64','386') {
-    foreach ($auth in 'none','default') {
-        Write-Host "Testing $arch DCOM with $auth authentication"
-        $env:OPCDA_TEST_AUTH = $auth
-        $env:OPCDA_TEST_LOG = "C:\Windows\Temp\$arch-$auth.log"
-        C:\dcom\opcda-netonly.exe $user $serverName "C:\dcom\opcda-$arch.exe"
-        $code = $LASTEXITCODE
-        Get-Content $env:OPCDA_TEST_LOG
-        if ($code -ne 0 -or !(Select-String -Path $env:OPCDA_TEST_LOG -SimpleMatch '--- PASS: TestRemoteDCOM')) {
-            Write-Host "DCOM test failed for $arch with $auth authentication (exit $code)"
-            $failed = $true
-        }
+foreach ($auth in 'none','default') {
+    Write-Host "Testing $arch DCOM with $auth authentication"
+    $env:OPCDA_TEST_AUTH = $auth
+    $env:OPCDA_TEST_LOG = "C:\Windows\Temp\$arch-$auth.log"
+    C:\dcom\opcda-netonly.exe $user $serverName C:\dcom\opcda-client.exe
+    $code = $LASTEXITCODE
+    $log = Get-Content $env:OPCDA_TEST_LOG
+    $log
+    $passed = @($log -match '^--- PASS: ').Count
+    Write-Host "$arch $auth passed $passed top-level tests"
+    if ($code -ne 0 -or !($log -match '^--- PASS: TestRemoteDCOM ') -or ($log -match '^\s*--- SKIP: ')) {
+        Write-Host "DCOM test failed for $arch with $auth authentication (exit $code)"
+        $failed = $true
     }
 }
 if ($failed) { throw 'Remote DCOM checks failed' }

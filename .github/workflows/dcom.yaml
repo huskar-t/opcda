@@ -10,6 +10,12 @@ permissions:
 jobs:
   remote:
     runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, '386']
+    env:
+      CLIENT_ARCH: ${{ matrix.arch }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -22,10 +28,9 @@ jobs:
         run: |
           go build -o "$env:RUNNER_TEMP\opcda-netonly.exe" ./.github/dcom/netonly.go
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          foreach ($arch in 'amd64','386') {
-            $env:GOARCH = $arch
-            go test -c -o "$env:RUNNER_TEMP\opcda-$arch.exe" .
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          }
+          $env:GOARCH = $env:CLIENT_ARCH
+          go test -c -o "$env:RUNNER_TEMP\opcda-client.exe" .
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          go test -c -o "$env:RUNNER_TEMP\opcda-com.exe" ./com
       - name: Test remote OPCEnum and Matrikon from Windows Server Core
         run: ./.github/dcom/host.ps1

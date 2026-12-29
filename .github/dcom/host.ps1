@@ -30,7 +30,7 @@ try {
     $serverIP = $net.Gateway
     $clientIP = $net.IPAddress
     Write-Host "DCOM client $clientIP -> host $serverIP"
-    New-NetFirewallRule -DisplayName 'OPC test RPC' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 135,'49152-65535' -RemoteAddress $clientIP | Out-Null
+    New-NetFirewallRule -DisplayName 'OPC test RPC' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 135,445,'49152-65535' -RemoteAddress $clientIP | Out-Null
     Add-Content "$env:windir\System32\drivers\etc\hosts" "$clientIP $client" -Encoding ascii
     New-LocalUser -Name $user -Password (ConvertTo-SecureString $password -AsPlainText -Force) | Out-Null
     Add-LocalGroupMember -Group 'Distributed COM Users' -Member $user
@@ -55,12 +55,34 @@ try {
     $acl.GetBinaryForm($bytes, 0)
     Set-ItemProperty $ole -Name MachineAccessRestriction -Value $bytes
     Restart-Service OpcEnum
-    Start-Service 'MatrikonOPC Server for Simulation and Testing'
+    # Match the aliases used by the local read/write, array and property tests.
+    $options = 'HKLM:\SOFTWARE\WOW6432Node\Classes\CLSID\{F8582CF4-88FB-11D0-B850-00C0F0104305}\Options'
+    $aliasFile = (Resolve-Path "$PSScriptRoot\..\workflows\alias.xml").Path
+    if (!(Test-Path $options)) { New-Item $options -Force | Out-Null }
+    New-ItemProperty $options DefaultConfig -PropertyType String -Value $aliasFile -Force | Out-Null
+    New-ItemProperty $options LoadOnStartup -PropertyType DWord -Value 1 -Force | Out-Null
+
+    # The shutdown test needs query, start and stop on the simulator only.
+    $sim = 'MatrikonOPC Server for Simulation and Testing'
+    $sid = (Get-LocalUser $user).SID
+    $sddl = (sc.exe sdshow $sim | Where-Object { $_ -match '^D:' }).Trim()
+    $descriptor = [System.Security.AccessControl.CommonSecurityDescriptor]::new($false, $false, $sddl)
+    $descriptor.DiscretionaryAcl.AddAccess('Allow', $sid, 0x34, 'None', 'None')
+    sc.exe sdset $sim $descriptor.GetSddlForm('Access')
+    Start-Service $sim
+
+    # Permit the temporary account to read remote registry keys it can read locally.
+    $winreg = 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurePipeServers\winreg'
+    $rights = Get-Acl $winreg
+    $rights.AddAccessRule([System.Security.AccessControl.RegistryAccessRule]::new($sid, 'ReadKey', 'Allow'))
+    Set-Acl $winreg $rights
+    Set-Service RemoteRegistry -StartupType Manual
+    Restart-Service RemoteRegistry
     Get-Service *OPC* | Format-Table
     # Share the one-time password as raw ASCII on the read-only test mount.
     # Avoid shell pipeline encoding differences between pwsh and Windows PowerShell.
     [IO.File]::WriteAllText("$files\credential", $password, [Text.Encoding]::ASCII)
-    docker exec $client powershell -NoProfile -ExecutionPolicy Bypass -File C:\dcom\client.ps1 $serverIP $env:COMPUTERNAME $user
+    docker exec $client powershell -NoProfile -ExecutionPolicy Bypass -File C:\dcom\client.ps1 $serverIP $env:COMPUTERNAME $user $env:CLIENT_ARCH
 } catch {
     foreach ($key in 'MachineAccessRestriction','MachineLaunchRestriction') {
         $data = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Ole').$key

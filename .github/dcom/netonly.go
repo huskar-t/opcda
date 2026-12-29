@@ -33,7 +33,10 @@ func run() error {
 	var pi windows.ProcessInformation
 	const netCredentialsOnly = 2
 	create := windows.NewLazySystemDLL("advapi32.dll").NewProc("CreateProcessWithLogonW")
-	cmd := os.Args[3] + " -test.v -test.run ^TestRemoteDCOM$ -test.timeout 90s"
+	cmd := os.Args[3] + " -test.v -test.timeout 8m"
+	if os.Getenv("OPCDA_TEST_AUTH") == "none" {
+		cmd += " -test.run ^TestRemoteDCOM$"
+	}
 	result, _, err := create.Call(
 		uintptr(unsafe.Pointer(windows.StringToUTF16Ptr(os.Args[1]))),
 		uintptr(unsafe.Pointer(windows.StringToUTF16Ptr(os.Args[2]))),
