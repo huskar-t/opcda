@@ -19,11 +19,11 @@ foreach ($auth in 'none','default') {
     Write-Host "Testing $arch DCOM with $auth authentication"
     $env:OPCDA_TEST_AUTH = $auth
     $env:OPCDA_TEST_LOG = "C:\Windows\Temp\$arch-$auth.log"
-    $testArgs = @('-test.v', '-test.timeout=8m')
+    $testArgs = @('-test.v', '-test.timeout=4m')
     if ($auth -eq 'none') { $testArgs += '-test.run=^TestRemoteDCOM$' }
     C:\dcom\opcda-netonly.exe $user $serverName C:\dcom\opcda-client.exe @testArgs
     $code = $LASTEXITCODE
-    $log = Get-Content $env:OPCDA_TEST_LOG
+    $log = if (Test-Path $env:OPCDA_TEST_LOG) { Get-Content $env:OPCDA_TEST_LOG }
     $log
     $passed = @($log -match '^--- PASS: ').Count
     Write-Host "$arch $auth passed $passed top-level tests"
@@ -34,6 +34,7 @@ foreach ($auth in 'none','default') {
 }
 if ($failed) { throw 'Remote DCOM checks failed' }
 
+Remove-Item Env:OPCDA_TEST_LOG
 foreach ($example in Get-ChildItem C:\dcom\opcda-example-*.exe) {
     Write-Host "Running $($example.Name) on $serverIP"
     C:\dcom\opcda-netonly.exe $user $serverName $example.FullName -host $serverIP
