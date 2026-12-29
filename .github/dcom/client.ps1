@@ -12,6 +12,7 @@ if ($proc.ExitCode -ne 0) {
     throw "Client OPC Core installation failed $($proc.ExitCode)"
 }
 $env:OPCDA_TEST_REMOTE_HOST = $serverIP
+$failed = $false
 foreach ($arch in 'amd64','386') {
     foreach ($auth in 'none','default') {
         Write-Host "Testing $arch DCOM with $auth authentication"
@@ -21,7 +22,9 @@ foreach ($arch in 'amd64','386') {
         $code = $LASTEXITCODE
         Get-Content $env:OPCDA_TEST_LOG
         if ($code -ne 0 -or !(Select-String -Path $env:OPCDA_TEST_LOG -SimpleMatch '--- PASS: TestRemoteDCOM')) {
-            throw "DCOM test failed for $arch (exit $code)"
+            Write-Host "DCOM test failed for $arch with $auth authentication (exit $code)"
+            $failed = $true
         }
     }
 }
+if ($failed) { throw 'Remote DCOM checks failed' }

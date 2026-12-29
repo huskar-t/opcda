@@ -59,6 +59,17 @@ try {
     Get-Service *OPC* | Format-Table
     $password | docker exec -i $client powershell -NoProfile -ExecutionPolicy Bypass -File C:\dcom\client.ps1 $serverIP $env:COMPUTERNAME $user
 } catch {
+    foreach ($key in 'MachineAccessRestriction','MachineLaunchRestriction') {
+        $data = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Ole').$key
+        Write-Host $key ([System.Security.AccessControl.RawSecurityDescriptor]::new($data, 0)).GetSddlForm('Access')
+    }
+    Get-WinEvent -FilterHashtable @{LogName='Security';Id=4624,4625;StartTime=$started} -ErrorAction SilentlyContinue | ForEach-Object {
+        $event = @{}
+        foreach ($field in ([xml]$_.ToXml()).Event.EventData.Data) { $event[$field.Name] = $field.'#text' }
+        if ($event.IpAddress -eq $clientIP -or $event.TargetUserName -eq $user) {
+            Write-Host 'Network logon' $_.Id $event.TargetUserName $event.Status $event.SubStatus
+        }
+    }
     Get-WinEvent -FilterHashtable @{LogName='System';ProviderName='Microsoft-Windows-DistributedCOM';StartTime=$started} -MaxEvents 8 -ErrorAction SilentlyContinue | Format-List Id,Message
     throw
 } finally {
