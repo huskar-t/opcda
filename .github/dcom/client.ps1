@@ -11,7 +11,7 @@ if ($proc.ExitCode -ne 0) {
     throw "Client OPC Core installation failed $($proc.ExitCode)"
 }
 $env:OPCDA_TEST_REMOTE_HOST = $serverIP
-C:\dcom\opcda-com.exe -test.v
+C:\dcom\opcda-com.exe '-test.v'
 if ($LASTEXITCODE -ne 0) { throw 'COM tests failed' }
 
 $failed = $false
@@ -19,7 +19,9 @@ foreach ($auth in 'none','default') {
     Write-Host "Testing $arch DCOM with $auth authentication"
     $env:OPCDA_TEST_AUTH = $auth
     $env:OPCDA_TEST_LOG = "C:\Windows\Temp\$arch-$auth.log"
-    C:\dcom\opcda-netonly.exe $user $serverName C:\dcom\opcda-client.exe
+    $testArgs = @('-test.v', '-test.timeout=8m')
+    if ($auth -eq 'none') { $testArgs += '-test.run=^TestRemoteDCOM$' }
+    C:\dcom\opcda-netonly.exe $user $serverName C:\dcom\opcda-client.exe @testArgs
     $code = $LASTEXITCODE
     $log = Get-Content $env:OPCDA_TEST_LOG
     $log
@@ -31,3 +33,9 @@ foreach ($auth in 'none','default') {
     }
 }
 if ($failed) { throw 'Remote DCOM checks failed' }
+
+foreach ($example in Get-ChildItem C:\dcom\opcda-example-*.exe) {
+    Write-Host "Running $($example.Name) on $serverIP"
+    C:\dcom\opcda-netonly.exe $user $serverName $example.FullName -host $serverIP
+    if ($LASTEXITCODE -ne 0) { throw "$($example.Name) failed" }
+}

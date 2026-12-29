@@ -459,6 +459,8 @@ func TestOPCServer_RegisterServerShutDown(t *testing.T) {
 
 	server, err := Connect(TestProgID, TestHost)
 	require.NoError(t, err)
+	// After restart the subscription belongs to the previous server process.
+	defer func() { assert.Error(t, server.Disconnect()) }()
 	ch := make(chan string, 1)
 	require.NoError(t, server.RegisterServerShutDown(ch))
 	_, err = service.Control(svc.Stop)
@@ -480,8 +482,6 @@ func TestOPCServer_RegisterServerShutDown(t *testing.T) {
 	case <-time.After(20 * time.Second):
 		t.Fatal("timed out waiting for the server shutdown callback")
 	}
-	waitFor(svc.Stopped)
-	assert.Error(t, server.Disconnect())
 }
 
 func registryTestNode(t *testing.T) string {

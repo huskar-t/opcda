@@ -1,6 +1,7 @@
 package main
 
 import (
+	"flag"
 	"fmt"
 
 	"github.com/huskar-t/opcda"
@@ -8,12 +9,15 @@ import (
 )
 
 func main() {
+	var host string
+	flag.StringVar(&host, "host", "localhost", "OPC DA server host")
+	flag.Parse()
+
 	err := com.Initialize()
 	if err != nil {
 		panic(err)
 	}
 	defer com.Uninitialize()
-	host := "localhost"
 	serverInfos, err := opcda.GetOPCServers(host)
 	if err != nil {
 		panic(err)

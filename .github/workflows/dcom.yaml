@@ -32,5 +32,10 @@ jobs:
           go test -c -o "$env:RUNNER_TEMP\opcda-client.exe" .
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           go test -c -o "$env:RUNNER_TEMP\opcda-com.exe" ./com
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          foreach ($example in Get-ChildItem ./example -Directory) {
+            go build -o "$env:RUNNER_TEMP\opcda-example-$($example.Name).exe" "./example/$($example.Name)"
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
       - name: Test remote OPCEnum and Matrikon from Windows Server Core
         run: ./.github/dcom/host.ps1
