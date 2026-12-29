@@ -39,6 +39,19 @@ Use the following command to install this client:
 go get github.com/huskar-t/opcda
 ```
 
+## Remote DCOM connections
+
+`com.Initialize()` now defaults to packet integrity (`RPC_C_AUTHN_LEVEL_PKT_INTEGRITY`).
+This changes COM security for the process. If your application supplies a custom
+configuration, call `com.InitializeWithConfig(cfg)` in place of the initial
+`com.Initialize()`. Test different settings in separate processes.
+
+Discovery tries OPCEnum V2, V1 and then the registry. If all three fail,
+`errors.Is` and `errors.As` can inspect the underlying errors. A successful
+fallback may hide an OPCEnum failure. If the error starts with
+`make com object IOPCServer`, check the target server's registration and
+activation permissions for the actual Windows identity.
+
 ## Types
 
 This client provides support for the following types:

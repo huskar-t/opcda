@@ -46,8 +46,7 @@ func (sl *IOPCServerList) EnumClassesOfCategories(rgcatidImpl []windows.GUID, rg
 	} else {
 		r0, _, _ = syscall.SyscallN(sl.Vtbl().EnumClassesOfCategories, uintptr(unsafe.Pointer(sl.IUnknown)), uintptr(cImplemented), uintptr(unsafe.Pointer(&rgcatidImpl[0])), uintptr(cRequired), uintptr(unsafe.Pointer(&rgcatidReq[0])), uintptr(unsafe.Pointer(&iUnknown)))
 	}
-	if r0 != 0 {
-		err = syscall.Errno(r0)
+	if err = hresultError(r0); err != nil {
 		return
 	}
 	ppenumClsid = &IEnumGUID{IUnknown: iUnknown}
@@ -57,8 +56,8 @@ func (sl *IOPCServerList) EnumClassesOfCategories(rgcatidImpl []windows.GUID, rg
 func (sl *IOPCServerList) GetClassDetails(guid *windows.GUID) (*uint16, *uint16, error) {
 	var ppszProgID, ppszUserType *uint16
 	r0, _, _ := syscall.SyscallN(sl.Vtbl().GetClassDetails, uintptr(unsafe.Pointer(sl.IUnknown)), uintptr(unsafe.Pointer(guid)), uintptr(unsafe.Pointer(&ppszProgID)), uintptr(unsafe.Pointer(&ppszUserType)))
-	if r0 != 0 {
-		return nil, nil, syscall.Errno(r0)
+	if err := hresultError(r0); err != nil {
+		return nil, nil, err
 	}
 	return ppszProgID, ppszUserType, nil
 }
@@ -70,8 +69,8 @@ func (sl *IOPCServerList) CLSIDFromProgID(szProgID string) (*windows.GUID, error
 		return nil, err
 	}
 	r0, _, _ := syscall.SyscallN(sl.Vtbl().CLSIDFromProgID, uintptr(unsafe.Pointer(sl.IUnknown)), uintptr(unsafe.Pointer(pProgID)), uintptr(unsafe.Pointer(&clsid)))
-	if r0 != 0 {
-		return nil, syscall.Errno(r0)
+	if err := hresultError(r0); err != nil {
+		return nil, err
 	}
 	return &clsid, nil
 }
