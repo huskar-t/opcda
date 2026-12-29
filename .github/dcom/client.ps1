@@ -16,10 +16,11 @@ foreach ($arch in 'amd64','386') {
     foreach ($auth in 'none','default') {
         Write-Host "Testing $arch DCOM with $auth authentication"
         $env:OPCDA_TEST_AUTH = $auth
+        $env:OPCDA_TEST_LOG = "C:\Windows\Temp\$arch-$auth.log"
         $password | C:\dcom\opcda-netonly.exe $user $serverName "C:\dcom\opcda-$arch.exe"
         $code = $LASTEXITCODE
-        Get-Content C:\result.txt
-        if ($code -ne 0 -or !(Select-String -Path C:\result.txt -SimpleMatch '--- PASS: TestRemoteDCOM')) {
+        Get-Content $env:OPCDA_TEST_LOG
+        if ($code -ne 0 -or !(Select-String -Path $env:OPCDA_TEST_LOG -SimpleMatch '--- PASS: TestRemoteDCOM')) {
             throw "DCOM test failed for $arch (exit $code)"
         }
     }

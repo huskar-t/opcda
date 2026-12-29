@@ -1,6 +1,7 @@
 package opcda
 
 import (
+	"fmt"
 	"os"
 	"runtime"
 	"syscall"
@@ -10,6 +11,31 @@ import (
 	"github.com/huskar-t/opcda/com"
 	"github.com/stretchr/testify/require"
 )
+
+// A network-only Windows logon runs without the container console.
+func runRemoteTests(m *testing.M) int {
+	if path := os.Getenv("OPCDA_TEST_LOG"); path != "" {
+		log, err := os.Create(path)
+		if err != nil {
+			panic(err)
+		}
+		defer log.Close()
+		os.Stdout, os.Stderr = log, log
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	cfg := com.DefaultInitConfig()
+	if os.Getenv("OPCDA_TEST_AUTH") == "none" {
+		cfg.AuthLevel = com.RPC_C_AUTHN_LEVEL_NONE
+	}
+	fmt.Println("Initializing COM at authentication level", cfg.AuthLevel)
+	if err := com.InitializeWithConfig(cfg); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	defer com.Uninitialize()
+	return m.Run()
+}
 
 // Run on a separate Windows client. Check OPCEnum directly so a successful
 // registry fallback cannot hide an authentication failure.
