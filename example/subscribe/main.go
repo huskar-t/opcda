@@ -73,7 +73,11 @@ func main() {
 		for i, handle := range data.ItemClientHandles {
 			for _, item := range itemList {
 				if item.GetClientHandle() == handle {
-					log.Printf("item %s: %v", item.GetItemID(), data.Values[i])
+					if err := data.Errors[i]; err != nil {
+						log.Printf("item %s failed: %s", item.GetItemID(), err)
+					} else {
+						log.Printf("item %s: %v", item.GetItemID(), data.Values[i])
+					}
 					break
 				}
 			}
@@ -96,9 +100,15 @@ func watch(ch <-chan *opcda.DataChangeCallBackData, duration time.Duration, repo
 			if data.MasterErr != nil {
 				return fmt.Errorf("subscription failed: %w", data.MasterErr)
 			}
-			if len(data.ItemClientHandles) > 0 && len(data.ItemClientHandles) == len(data.Values) {
-				received = true
-				report(data)
+			if len(data.ItemClientHandles) != len(data.Values) || len(data.Errors) != len(data.Values) {
+				continue
+			}
+			for _, err := range data.Errors {
+				if err == nil {
+					received = true
+					report(data)
+					break
+				}
 			}
 		case <-timer.C:
 			if !received {

@@ -75,6 +75,8 @@ func (v *IOPCItemProperties) QueryAvailableProperties(szItemID string) (ppProper
 	return
 }
 
+// GetItemProperties reports value conversion failures as DISP_E_TYPEMISMATCH
+// for the affected properties.
 func (v *IOPCItemProperties) GetItemProperties(szItemID string, propertyIDs []uint32) (ppvData []interface{}, ppErrors []int32, err error) {
 	if len(propertyIDs) == 0 {
 		return nil, nil, syscall.Errno(windows.E_INVALIDARG)
@@ -117,7 +119,8 @@ func (v *IOPCItemProperties) GetItemProperties(szItemID string, propertyIDs []ui
 		}
 		value, err := variants[i].ValueWithError()
 		if err != nil {
-			return nil, nil, fmt.Errorf("read item property %d: %w", propertyIDs[i], err)
+			ppErrors[i] = dispETypeMismatch
+			continue
 		}
 		ppvData[i] = value
 	}

@@ -48,6 +48,7 @@ func GetVariantDate(value uint64) (time.Time, error) {
 }
 
 func TimeToVariantDate(t time.Time) (uint64, error) {
+	t = t.UTC()
 	var st syscall.Systemtime
 	st.Year = uint16(t.Year())
 	st.Month = uint16(t.Month())

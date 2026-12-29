@@ -16,10 +16,14 @@ func (v *VARIANT) IsArray() bool {
 }
 
 // Value converts the VARIANT to a Go value. It panics on an invalid array or
-// date. Use ValueWithError to handle conversion failures.
+// date and returns nil for an unsupported scalar. Use ValueWithError to handle
+// conversion failures.
 func (v *VARIANT) Value() interface{} {
 	value, err := v.ValueWithError()
 	if err != nil {
+		if _, unsupported := err.(unsupportedVariantTypeError); unsupported {
+			return nil
+		}
 		panic(err)
 	}
 	return value
@@ -36,6 +40,8 @@ func (v *VARIANT) ValueWithError() (interface{}, error) {
 		return safeArray.ToValueArray()
 	}
 	switch v.VT {
+	case VT_EMPTY, VT_NULL:
+		return nil, nil
 	case VT_I1:
 		return int8(v.Val), nil
 	case VT_UI1:
@@ -66,8 +72,15 @@ func (v *VARIANT) ValueWithError() (interface{}, error) {
 		return GetVariantDate(uint64(v.Val))
 	case VT_BOOL:
 		return (v.Val & 0xffff) != 0, nil
+	default:
+		return nil, unsupportedVariantTypeError(v.VT)
 	}
-	return nil, nil
+}
+
+type unsupportedVariantTypeError VT
+
+func (e unsupportedVariantTypeError) Error() string {
+	return fmt.Sprintf("unsupported VARIANT type %#x", uint16(e))
 }
 
 type VariantWrapper struct {
@@ -200,7 +213,8 @@ func toUint32(value uint) (uint32, error) {
 }
 
 func toVariantDate(value time.Time) (uint64, error) {
-	if year := value.UTC().Year(); year < 100 || year > 9999 {
+	value = value.UTC()
+	if year := value.Year(); year < 100 || year > 9999 {
 		return 0, fmt.Errorf("year %d is outside the range of a COM DATE", year)
 	}
 	return TimeToVariantDate(value)

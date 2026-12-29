@@ -1,7 +1,6 @@
 package com
 
 import (
-	"fmt"
 	"syscall"
 	"time"
 	"unsafe"
@@ -47,6 +46,8 @@ type ItemState struct {
 	ClientHandle int32
 }
 
+// Read reports value conversion failures as DISP_E_TYPEMISMATCH for the
+// affected items.
 func (sl *IOPCSyncIO) Read(source OPCDATASOURCE, serverHandles []uint32) ([]*ItemState, []int32, error) {
 	if len(serverHandles) == 0 {
 		return nil, nil, syscall.Errno(windows.E_INVALIDARG)
@@ -85,7 +86,8 @@ func (sl *IOPCSyncIO) Read(source OPCDATASOURCE, serverHandles []uint32) ([]*Ite
 		state := &states[i]
 		value, err := state.VDataValue.ValueWithError()
 		if err != nil {
-			return nil, nil, fmt.Errorf("read item %d: %w", i, err)
+			errors[i] = dispETypeMismatch
+			continue
 		}
 		returnValues[i] = &ItemState{
 			Value:        value,

@@ -2,6 +2,8 @@ package com
 
 type VT uint16
 
+const dispETypeMismatch int32 = -2147352571 // 0x80020005
+
 const (
 	VT_EMPTY            VT = 0
 	VT_NULL             VT = 1
