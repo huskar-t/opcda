@@ -47,10 +47,6 @@ go get github.com/huskar-t/opcda
 需要自定义认证时，用 `com.InitializeWithConfig(cfg)` 替换首次 `com.Initialize()` 调用。
 请在独立进程中对比不同配置。
 
-初始化 COM 前调用 `runtime.LockOSThread()`。在同一个锁定线程的 goroutine 上使用客户端，
-并在解锁线程前调用 `com.Uninitialize()`。每次成功初始化都需要一次对应的反初始化。
-订阅时请使用有缓冲的通道并持续接收。在组释放或服务器断开前，请保持通道打开。
-
 发现服务器时依次尝试 OPCEnum V2、V1 和注册表。全部失败时，可用 `errors.Is` 和 `errors.As` 检查底层错误。
 注册表回退成功时，OPCEnum 仍可能存在访问问题。如果报错以 `make com object IOPCServer` 开头，
 请核对目标服务器的注册信息以及实际 Windows 账号的远程激活权限。

@@ -120,12 +120,12 @@ func TestGetItemPropertiesPreservesPartialResults(t *testing.T) {
 }
 
 func TestVariantStringArrayOwnsItsElements(t *testing.T) {
-	wrapper, err := NewVariant([]string{"", "hello\x00world", "示例"})
+	wrapper, err := NewVariant([]string{"", "hello\x00world", "caf\u00e9 \U0001f680"})
 	require.NoError(t, err)
 	// VARIANT owns the copies in the array. A standalone VARIANT should be
 	// sufficient to dispose of the array without retaining the wrapper.
 	defer wrapper.Clear()
-	require.Equal(t, []string{"", "hello\x00world", "示例"}, wrapper.Variant.Value())
+	require.Equal(t, []string{"", "hello\x00world", "caf\u00e9 \U0001f680"}, wrapper.Variant.Value())
 }
 func TestItemResultCopiesAndReleasesBlob(t *testing.T) {
 	alloc := modOle32.NewProc("CoTaskMemAlloc")
