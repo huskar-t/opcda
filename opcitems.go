@@ -12,8 +12,8 @@ import (
 )
 
 type OPCItems struct {
-	itemMgt                  *com.IOPCItemMgt
-	iCommon                  *com.IOPCCommon
+	itemMgt                  itemBackend
+	iCommon                  commonBackend
 	parent                   *OPCGroup
 	itemID                   uint32
 	defaultRequestedDataType com.VT
@@ -28,6 +28,10 @@ func NewOPCItems(
 	itemMgt *com.IOPCItemMgt,
 	iCommon *com.IOPCCommon,
 ) *OPCItems {
+	return newOPCItems(parent, itemMgt, iCommon)
+}
+
+func newOPCItems(parent *OPCGroup, itemMgt itemBackend, iCommon commonBackend) *OPCItems {
 	return &OPCItems{
 		parent:                   parent,
 		itemMgt:                  itemMgt,

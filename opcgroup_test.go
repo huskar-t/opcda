@@ -1,10 +1,12 @@
 package opcda
 
 import (
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestOPCGroup_SetName(t *testing.T) {
@@ -424,87 +426,83 @@ func TestOPCGroup_AsyncWrite(t *testing.T) {
 
 func TestOPCGroup_AsyncRefresh(t *testing.T) {
 	server, err := Connect(TestProgID, TestHost)
-	assert.NoError(t, err)
-	defer func() {
-		err = server.Disconnect()
-		assert.NoError(t, err)
-	}()
-	groups := server.GetOPCGroups()
-	assert.NotNil(t, groups)
-	group, err := groups.Add("test_group_async_refresh")
-	assert.NoError(t, err)
-	assert.NotNil(t, group)
-	ch := make(chan *DataChangeCallBackData, 1)
-	out := make(chan *DataChangeCallBackData, 1)
-	go func() {
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, server.Disconnect()) })
+	group, err := server.GetOPCGroups().Add("test_group_async_refresh")
+	require.NoError(t, err)
+	ch := make(chan *DataChangeCallBackData, 8)
+	require.NoError(t, group.RegisterDataChange(ch))
+	item, err := group.OPCItems().AddItem(TestBoolItem)
+	require.NoError(t, err)
+	const transaction = 100
+	cancelID, err := group.AsyncRefresh(OPC_DS_DEVICE, transaction)
+	require.NoError(t, err)
+	require.NotZero(t, cancelID)
+	timeout := time.NewTimer(5 * time.Second)
+	defer timeout.Stop()
+	for {
 		select {
 		case data := <-ch:
-			t.Log(data)
-			out <- data
+			if data.TransID != transaction {
+				continue
+			}
+			require.Equal(t, group.GetClientHandle(), data.GroupHandle)
+			require.Equal(t, []uint32{item.GetClientHandle()}, data.ItemClientHandles)
+			require.NoError(t, data.MasterErr)
+			require.Len(t, data.Errors, 1)
+			require.NoError(t, data.Errors[0])
+			return
+		case <-timeout.C:
+			t.Fatal("timed out waiting for the refresh transaction")
 		}
-	}()
-	err = group.RegisterDataChange(ch)
-	assert.NoError(t, err)
-	items := group.items
-	item, err := items.AddItem(TestBoolItem)
-	assert.NoError(t, err)
-	time.Sleep(time.Second)
-	cancelID, err := group.AsyncRefresh(OPC_DS_CACHE, 100)
-	assert.NoError(t, err)
-	t.Log(cancelID)
-	timeout := time.NewTimer(time.Second)
-	select {
-	case data := <-out:
-		t.Log(data)
-		assert.Equal(t, group.GetClientHandle(), data.GroupHandle)
-		assert.Equal(t, 1, len(data.ItemClientHandles))
-		assert.Equal(t, item.clientHandle, data.ItemClientHandles[0])
-	case <-timeout.C:
-		t.Fatal("timeout")
 	}
 }
 
 func TestOPCGroup_AsyncCancel(t *testing.T) {
 	server, err := Connect(TestProgID, TestHost)
-	assert.NoError(t, err)
-	defer func() {
-		err = server.Disconnect()
-		assert.NoError(t, err)
-	}()
-	groups := server.GetOPCGroups()
-	assert.NotNil(t, groups)
-	group, err := groups.Add("test_group_async_cancel")
-	assert.NoError(t, err)
-	assert.NotNil(t, group)
-	ch := make(chan *CancelCompleteCallBackData, 1)
-	out := make(chan *CancelCompleteCallBackData, 1)
-	go func() {
-		select {
-		case data := <-ch:
-			out <- data
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, server.Disconnect()) })
+	group, err := server.GetOPCGroups().Add("test_group_async_cancel")
+	require.NoError(t, err)
+	cancelled := make(chan *CancelCompleteCallBackData, 8)
+	written := make(chan *WriteCompleteCallBackData, 8)
+	require.NoError(t, group.RegisterCancelComplete(cancelled))
+	require.NoError(t, group.RegisterWriteComplete(written))
+	item, err := group.OPCItems().AddItem(TestAsyncWriteItem)
+	require.NoError(t, err)
+	timeout := time.NewTimer(10 * time.Second)
+	defer timeout.Stop()
+
+	for transaction := uint32(100); transaction < 132; transaction++ {
+		id, errs, err := group.AsyncWrite([]uint32{item.GetServerHandle()}, []interface{}{int32(14)}, transaction)
+		require.NoError(t, err)
+		require.Len(t, errs, 1)
+		require.NoError(t, errs[0])
+		cancelErr := group.AsyncCancel(id)
+		if cancelErr != nil {
+			require.ErrorIs(t, cancelErr, syscall.Errno(0x80004005))
 		}
-	}()
-	err = group.RegisterCancelComplete(ch)
-	assert.NoError(t, err)
-	items := group.items
-	item, err := items.AddItem(TestAsyncWriteItem)
-	assert.NoError(t, err)
-	time.Sleep(time.Second)
-	for i := 0; i < 300; i++ {
-		cancelID, errs, err := group.AsyncWrite([]uint32{item.serverHandle}, []interface{}{int32(14)}, 100)
-		assert.NoError(t, err)
-		assert.Equal(t, 1, len(errs))
-		assert.Nil(t, errs[0])
-		err = group.AsyncCancel(cancelID)
-		assert.NoError(t, err)
+	wait:
+		for {
+			select {
+			case data := <-cancelled:
+				if data.TransID == transaction {
+					require.NoError(t, cancelErr)
+					require.Equal(t, group.GetClientHandle(), data.GroupHandle)
+					return
+				}
+			case data := <-written:
+				if data.TransID == transaction {
+					// A completed write can win the race with Cancel2.
+					require.NoError(t, data.MasterErr)
+					require.Len(t, data.Errors, 1)
+					require.NoError(t, data.Errors[0])
+					break wait
+				}
+			case <-timeout.C:
+				t.Fatalf("no completion for transaction %d after Cancel2 returned %v", transaction, cancelErr)
+			}
+		}
 	}
-	timeout := time.NewTimer(time.Second * 5)
-	select {
-	case data := <-out:
-		t.Log(data)
-		assert.Equal(t, group.GetClientHandle(), data.GroupHandle)
-		assert.Equal(t, uint32(100), data.TransID)
-	case <-timeout.C:
-		t.Fatal("timeout")
-	}
+	t.Fatal("no asynchronous operation was cancelled")
 }

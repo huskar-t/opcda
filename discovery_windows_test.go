@@ -45,7 +45,11 @@ func TestCollectServers(t *testing.T) {
 }
 
 func TestLookupPreservesUnderlyingErrors(t *testing.T) {
-	_, err := getClsID("OPCDA.Nonexistent.1", registryTestNode(t), com.CLSCTX_REMOTE_SERVER)
+	node := TestHost
+	if testConnectionBackend == nil {
+		node = registryTestNode(t)
+	}
+	_, err := getClsID("OPCDA.Nonexistent.1", node, com.CLSCTX_REMOTE_SERVER)
 	var code syscall.Errno
 	require.ErrorAs(t, err, &code)
 }

@@ -8,9 +8,9 @@ import (
 )
 
 type OPCItem struct {
-	itemMgt           *com.IOPCItemMgt
+	itemMgt           itemBackend
 	syncIO            *com.IOPCSyncIO
-	iCommon           *com.IOPCCommon
+	iCommon           commonBackend
 	value             interface{}
 	quality           uint16
 	timestamp         time.Time
@@ -183,7 +183,7 @@ func NewOPCItem(
 
 // Read makes a blocking call to read this item from the server.
 func (i *OPCItem) Read(source com.OPCDATASOURCE) (value interface{}, quality uint16, timestamp time.Time, err error) {
-	values, errs, err := i.syncIO.Read(source, []uint32{i.serverHandle})
+	values, errs, err := i.parent.parent.read(source, []uint32{i.serverHandle})
 	if err != nil {
 		return nil, 0, time.Time{}, err
 	}
@@ -202,6 +202,13 @@ func (i *OPCItem) Read(source com.OPCDATASOURCE) (value interface{}, quality uin
 
 // Write makes a blocking call to write this value to the server
 func (i *OPCItem) Write(value interface{}) error {
+	if i.parent.parent.pure != nil {
+		errs, err := i.parent.parent.SyncWrite([]uint32{i.serverHandle}, []interface{}{value})
+		if err != nil {
+			return err
+		}
+		return errs[0]
+	}
 	variant, err := com.NewVariant(value)
 	if err != nil {
 		return err

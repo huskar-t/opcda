@@ -1,10 +1,13 @@
 param($serverIP, $serverName, $user, $arch)
 $ErrorActionPreference = 'Stop'
 Add-Content "$env:windir\System32\drivers\etc\hosts" "$serverIP $serverName" -Encoding ascii
-$rpc = [Net.Sockets.TcpClient]::new()
-if (!$rpc.ConnectAsync($serverIP, 135).Wait(10000)) { throw "RPC endpoint unreachable" }
-$rpc.Close()
-Write-Host 'RPC endpoint mapper reachable'
+$probeOutput = & C:\dcom\opcda-dcom-probe.exe -host $serverIP
+if ($LASTEXITCODE -ne 0) { throw "Pure Go DCOM resolver probe failed for $arch (exit $LASTEXITCODE)" }
+$version = (($probeOutput -join [Environment]::NewLine) | ConvertFrom-Json).com_version
+if ($null -eq $version -or $version.major -ne 5 -or $version.minor -lt 7) {
+    throw "Unexpected DCOM version on the Windows test host"
+}
+Write-Host "Pure Go DCOM resolver probe passed for $arch (COM $($version.major).$($version.minor))"
 $proc = Start-Process msiexec.exe -ArgumentList '/i C:\dcom\core.msi /qn /norestart /l*v C:\core.log' -Wait -PassThru
 if ($proc.ExitCode -ne 0) {
     Get-Content C:\core.log -Tail 30
