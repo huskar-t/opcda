@@ -154,7 +154,7 @@ func setVariant(v *VARIANT, value interface{}) error {
 		}
 		v.VT, v.Val = VT_BSTR, int64(uintptr(unsafe.Pointer(ptr)))
 	case time.Time:
-		n, err := toVariantDate(x)
+		n, err := TimeToVariantDate(x)
 		if err != nil {
 			return err
 		}
@@ -187,7 +187,7 @@ func setVariant(v *VARIANT, value interface{}) error {
 	case []float64:
 		return writeArray(v, VT_R8, x, identity[float64])
 	case []time.Time:
-		return writeArray(v, VT_DATE, x, toVariantDate)
+		return writeArray(v, VT_DATE, x, TimeToVariantDate)
 	case []bool:
 		return writeArray(v, VT_BOOL, x, toVariantBool)
 	case []string:
@@ -210,14 +210,6 @@ func toUint32(value uint) (uint32, error) {
 		return 0, fmt.Errorf("%d is outside the range of a COM UINT", value)
 	}
 	return uint32(value), nil
-}
-
-func toVariantDate(value time.Time) (uint64, error) {
-	value = value.UTC()
-	if year := value.Year(); year < 100 || year > 9999 {
-		return 0, fmt.Errorf("year %d is outside the range of a COM DATE", year)
-	}
-	return TimeToVariantDate(value)
 }
 
 func toVariantBool(value bool) (int16, error) {
