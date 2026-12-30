@@ -88,6 +88,8 @@ func main() {
 	}
 	select {
 	case <-finishChan:
+	case <-time.After(10 * time.Second):
+		log.Fatal("timed out waiting for async read")
 	}
 }
 

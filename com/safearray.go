@@ -2,10 +2,8 @@ package com
 
 import (
 	"fmt"
-	"time"
+	"math"
 	"unsafe"
-
-	"golang.org/x/sys/windows"
 )
 
 type SafeArray struct {
@@ -22,207 +20,112 @@ type SafeArrayBound struct {
 	LowerBound int32
 }
 
-//gocyclo:ignore
+// ToValueArray converts a one-dimensional SAFEARRAY to a Go slice.
+// Elements are returned starting at the array's lower bound.
 func (s *SafeArray) ToValueArray() (interface{}, error) {
-	var err error
-	totalElements, _ := s.TotalElements(0)
-	vt, _ := safeArrayGetVarType(s)
+	if s == nil {
+		return nil, fmt.Errorf("nil SAFEARRAY")
+	}
+	if s.Dimensions != 1 {
+		return nil, fmt.Errorf("unsupported SAFEARRAY dimensions: %d", s.Dimensions)
+	}
+	lower, upper, err := s.bounds(1)
+	if err != nil {
+		return nil, err
+	}
+	n, err := arrayLength(lower, upper)
+	if err != nil {
+		return nil, err
+	}
+	vt, err := safeArrayGetVarType(s)
+	if err != nil {
+		return nil, err
+	}
 
 	switch VT(vt) {
 	case VT_BOOL:
-		values := make([]bool, totalElements)
-		for i := int32(0); i < totalElements; i++ {
-			var v int16
-			err = safeArrayGetElement(s, i, unsafe.Pointer(&v))
-			if err != nil {
-				return nil, err
-			}
-			values[i] = (v & 0xff) != 0
-		}
-		return values, nil
+		return readArray(s, lower, n, func(v int16) (bool, error) { return v != 0, nil })
 	case VT_I1:
-		values := make([]int8, totalElements)
-		for i := int32(0); i < totalElements; i++ {
-			var v int8
-			err = safeArrayGetElement(s, i, unsafe.Pointer(&v))
-			if err != nil {
-				return nil, err
-			}
-			values[i] = v
-		}
-		return values, nil
+		return readArray(s, lower, n, identity[int8])
 	case VT_I2:
-		values := make([]int16, totalElements)
-		for i := int32(0); i < totalElements; i++ {
-			var v int16
-			err = safeArrayGetElement(s, i, unsafe.Pointer(&v))
-			if err != nil {
-				return nil, err
-			}
-			values[i] = v
-		}
-		return values, nil
+		return readArray(s, lower, n, identity[int16])
 	case VT_I4:
-		values := make([]int32, totalElements)
-		for i := int32(0); i < totalElements; i++ {
-			var v int32
-			err = safeArrayGetElement(s, i, unsafe.Pointer(&v))
-			if err != nil {
-				return nil, err
-			}
-			values[i] = v
-		}
-		return values, nil
+		return readArray(s, lower, n, identity[int32])
 	case VT_I8:
-		values := make([]int64, totalElements)
-		for i := int32(0); i < totalElements; i++ {
-			var v int64
-			err = safeArrayGetElement(s, i, unsafe.Pointer(&v))
-			if err != nil {
-				return nil, err
-			}
-			values[i] = v
-		}
-		return values, nil
+		return readArray(s, lower, n, identity[int64])
 	case VT_UI1:
-		values := make([]uint8, totalElements)
-		for i := int32(0); i < totalElements; i++ {
-			var v uint8
-			err = safeArrayGetElement(s, i, unsafe.Pointer(&v))
-			if err != nil {
-				return nil, err
-			}
-			values[i] = v
-		}
-		return values, nil
+		return readArray(s, lower, n, identity[uint8])
 	case VT_UI2:
-		values := make([]uint16, totalElements)
-		for i := int32(0); i < totalElements; i++ {
-			var v uint16
-			err = safeArrayGetElement(s, i, unsafe.Pointer(&v))
-			if err != nil {
-				return nil, err
-			}
-			values[i] = v
-		}
-		return values, nil
+		return readArray(s, lower, n, identity[uint16])
 	case VT_UI4:
-		values := make([]uint32, totalElements)
-		for i := int32(0); i < totalElements; i++ {
-			var v uint32
-			err = safeArrayGetElement(s, i, unsafe.Pointer(&v))
-			if err != nil {
-				return nil, err
-			}
-			values[i] = v
-		}
-		return values, nil
+		return readArray(s, lower, n, identity[uint32])
 	case VT_UI8:
-		values := make([]uint64, totalElements)
-		for i := int32(0); i < totalElements; i++ {
-			var v uint64
-			err = safeArrayGetElement(s, i, unsafe.Pointer(&v))
-			if err != nil {
-				return nil, err
-			}
-			values[i] = v
-		}
-		return values, nil
+		return readArray(s, lower, n, identity[uint64])
 	case VT_INT:
-		values := make([]int, totalElements)
-		for i := int32(0); i < totalElements; i++ {
-			var v int
-			err = safeArrayGetElement(s, i, unsafe.Pointer(&v))
-			if err != nil {
-				return nil, err
-			}
-			values[i] = v
-		}
-		return values, nil
+		return readArray(s, lower, n, func(v int32) (int, error) { return int(v), nil })
 	case VT_UINT:
-		values := make([]uint, totalElements)
-		for i := int32(0); i < totalElements; i++ {
-			var v uint
-			err = safeArrayGetElement(s, i, unsafe.Pointer(&v))
-			if err != nil {
-				return nil, err
-			}
-			values[i] = v
-		}
-		return values, nil
+		return readArray(s, lower, n, func(v uint32) (uint, error) { return uint(v), nil })
 	case VT_R4:
-		values := make([]float32, totalElements)
-		for i := int32(0); i < totalElements; i++ {
-			var v float32
-			err = safeArrayGetElement(s, i, unsafe.Pointer(&v))
-			if err != nil {
-				return nil, err
-			}
-			values[i] = v
-		}
-		return values, nil
+		return readArray(s, lower, n, identity[float32])
 	case VT_R8:
-		values := make([]float64, totalElements)
-		for i := int32(0); i < totalElements; i++ {
-			var v float64
-			err = safeArrayGetElement(s, i, unsafe.Pointer(&v))
-			if err != nil {
-				return nil, err
-			}
-			values[i] = v
-		}
-		return values, nil
+		return readArray(s, lower, n, identity[float64])
 	case VT_BSTR:
-		values := make([]string, totalElements)
-		for i := int32(0); i < totalElements; i++ {
-			var element *uint16
-			err = safeArrayGetElement(s, i, unsafe.Pointer(&element))
-			if err != nil {
-				return nil, err
-			}
-			values[i] = windows.UTF16PtrToString(element)
-			SysFreeString(element)
-		}
-		return values, nil
+		return readArray(s, lower, n, func(v *uint16) (string, error) {
+			defer SysFreeString(v)
+			return bstrString(v), nil
+		})
 	case VT_DATE:
-		values := make([]time.Time, totalElements)
-		for i := int32(0); i < totalElements; i++ {
-			var v uint64
-			err = safeArrayGetElement(s, i, unsafe.Pointer(&v))
-			if err != nil {
-				return nil, err
-			}
-			date, err := GetVariantDate(v)
-			if err != nil {
-				return nil, err
-			}
-			values[i] = date
-		}
-		return values, nil
+		return readArray(s, lower, n, GetVariantDate)
 	default:
-		return nil, fmt.Errorf("unknown value type %x", VT(vt))
+		return nil, fmt.Errorf("unknown SAFEARRAY value type %x", vt)
 	}
 }
 
-func (s *SafeArray) TotalElements(index uint32) (totalElements int32, err error) {
+func identity[T any](value T) (T, error) { return value, nil }
+
+func readArray[N, T any](s *SafeArray, lower, n int32, convert func(N) (T, error)) ([]T, error) {
+	values := make([]T, n)
+	for i := range values {
+		var native N
+		if err := safeArrayGetElement(s, lower+int32(i), unsafe.Pointer(&native)); err != nil {
+			return nil, fmt.Errorf("read SAFEARRAY element %d: %w", i, err)
+		}
+		value, err := convert(native)
+		if err != nil {
+			return nil, fmt.Errorf("convert SAFEARRAY element %d: %w", i, err)
+		}
+		values[i] = value
+	}
+	return values, nil
+}
+
+func (s *SafeArray) bounds(index uint32) (lower, upper int32, err error) {
+	lower, err = safeArrayGetLBound(s, index)
+	if err != nil {
+		return
+	}
+	upper, err = safeArrayGetUBound(s, index)
+	return
+}
+
+func arrayLength(lower, upper int32) (int32, error) {
+	n := int64(upper) - int64(lower) + 1
+	if n < 0 || n > math.MaxInt32 {
+		return 0, fmt.Errorf("unsupported SAFEARRAY bounds %d to %d", lower, upper)
+	}
+	return int32(n), nil
+}
+
+func (s *SafeArray) TotalElements(index uint32) (int32, error) {
+	if s == nil {
+		return 0, fmt.Errorf("nil SAFEARRAY")
+	}
 	if index < 1 {
 		index = 1
 	}
-
-	// Get array bounds
-	var LowerBounds int32
-	var UpperBounds int32
-
-	LowerBounds, err = safeArrayGetLBound(s, index)
+	lower, upper, err := s.bounds(index)
 	if err != nil {
-		return
+		return 0, err
 	}
-
-	UpperBounds, err = safeArrayGetUBound(s, index)
-	if err != nil {
-		return
-	}
-
-	totalElements = UpperBounds - LowerBounds + 1
-	return
+	return arrayLength(lower, upper)
 }

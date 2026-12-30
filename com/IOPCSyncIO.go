@@ -1,6 +1,7 @@
 package com
 
 import (
+	"fmt"
 	"syscall"
 	"time"
 	"unsafe"
@@ -46,9 +47,14 @@ type ItemState struct {
 	ClientHandle int32
 }
 
+// Read reports value conversion failures as DISP_E_TYPEMISMATCH for the
+// affected items.
 func (sl *IOPCSyncIO) Read(source OPCDATASOURCE, serverHandles []uint32) ([]*ItemState, []int32, error) {
-	var pErrors unsafe.Pointer
-	var pValues unsafe.Pointer
+	if len(serverHandles) == 0 {
+		return nil, nil, syscall.Errno(windows.E_INVALIDARG)
+	}
+	pErrors := newCOMOutput[unsafe.Pointer]()
+	pValues := newCOMOutput[unsafe.Pointer]()
 	count := len(serverHandles)
 	r0, _, _ := syscall.SyscallN(
 		sl.Vtbl().Read,
@@ -56,36 +62,54 @@ func (sl *IOPCSyncIO) Read(source OPCDATASOURCE, serverHandles []uint32) ([]*Ite
 		uintptr(source),
 		uintptr(count),
 		uintptr(unsafe.Pointer(&serverHandles[0])),
-		uintptr(unsafe.Pointer(&pValues)),
-		uintptr(unsafe.Pointer(&pErrors)),
+		uintptr(unsafe.Pointer(pValues)),
+		uintptr(unsafe.Pointer(pErrors)),
 	)
 	if int32(r0) < 0 {
 		return nil, nil, syscall.Errno(r0)
 	}
+	defer CoTaskMemFree(*pErrors)
+	defer CoTaskMemFree(*pValues)
+	if *pValues == nil {
+		return nil, nil, fmt.Errorf("Read returned no item states")
+	}
+	states := unsafe.Slice((*TagOPCITEMSTATE)(*pValues), count)
 	defer func() {
-		CoTaskMemFree(pErrors)
-		CoTaskMemFree(pValues)
+		for i := range states {
+			_ = states[i].VDataValue.Clear()
+		}
 	}()
+	if *pErrors == nil {
+		return nil, nil, fmt.Errorf("Read returned no item statuses")
+	}
 	errors := make([]int32, count)
 	returnValues := make([]*ItemState, count)
-	for i := 0; i < count; i++ {
-		errNo := *(*int32)(unsafe.Pointer(uintptr(pErrors) + uintptr(i)*4))
-		value := *(*TagOPCITEMSTATE)(unsafe.Pointer(uintptr(pValues) + uintptr(i)*unsafe.Sizeof(TagOPCITEMSTATE{})))
-		if errNo >= 0 {
-			returnValues[i] = &ItemState{
-				Value:        value.VDataValue.Value(),
-				Quality:      value.WQuality,
-				Timestamp:    time.Unix(0, value.FTimestamp.Nanoseconds()),
-				ClientHandle: int32(value.HClient),
-			}
+	statuses := unsafe.Slice((*int32)(*pErrors), count)
+	for i, status := range statuses {
+		errors[i] = status
+		if status < 0 {
+			continue
 		}
-		value.VDataValue.Clear()
-		errors[i] = int32(errNo)
+		state := &states[i]
+		value, err := state.VDataValue.ValueWithError()
+		if err != nil {
+			errors[i] = dispETypeMismatch
+			continue
+		}
+		returnValues[i] = &ItemState{
+			Value:        value,
+			Quality:      state.WQuality,
+			Timestamp:    time.Unix(0, state.FTimestamp.Nanoseconds()),
+			ClientHandle: int32(state.HClient),
+		}
 	}
 	return returnValues, errors, nil
 }
 
 func (sl *IOPCSyncIO) Write(serverHandles []uint32, values []VARIANT) ([]int32, error) {
+	if len(serverHandles) == 0 || len(serverHandles) != len(values) {
+		return nil, syscall.Errno(windows.E_INVALIDARG)
+	}
 	var pErrors unsafe.Pointer
 	count := len(serverHandles)
 	r0, _, _ := syscall.SyscallN(

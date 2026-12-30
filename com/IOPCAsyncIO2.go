@@ -40,6 +40,9 @@ func (sl *IOPCAsyncIO2) Vtbl() *IOPCAsyncIO2Vtbl {
 //            /* [size_is][size_is][out] */ HRESULT * *ppErrors) = 0;
 
 func (sl *IOPCAsyncIO2) Read(phServer []uint32, dwTransactionID uint32) (pdwCancelID uint32, ppErrors []int32, err error) {
+	if len(phServer) == 0 {
+		return 0, nil, syscall.Errno(windows.E_INVALIDARG)
+	}
 	var pErrors unsafe.Pointer
 	r0, _, _ := syscall.SyscallN(
 		sl.Vtbl().Read,
@@ -75,6 +78,9 @@ func (sl *IOPCAsyncIO2) Read(phServer []uint32, dwTransactionID uint32) (pdwCanc
 //            /* [size_is][size_is][out] */ HRESULT * *ppErrors) = 0;
 
 func (sl *IOPCAsyncIO2) Write(phServer []uint32, pItemValues []VARIANT, dwTransactionID uint32) (pdwCancelID uint32, ppErrors []int32, err error) {
+	if len(phServer) == 0 || len(phServer) != len(pItemValues) {
+		return 0, nil, syscall.Errno(windows.E_INVALIDARG)
+	}
 	var pErrors unsafe.Pointer
 	r0, _, _ := syscall.SyscallN(
 		sl.Vtbl().Write,

@@ -4,7 +4,6 @@ import (
 	"flag"
 	"fmt"
 	"log"
-	"strings"
 	"time"
 
 	"github.com/huskar-t/opcda"
@@ -84,10 +83,6 @@ func main() {
 	if err != nil {
 		log.Fatalf("register write complete callback failed: %s\n", err)
 	}
-	finishChan := make(chan struct{})
-	go func() {
-		loop(itemList, ch, finishChan)
-	}()
 	transID := uint32(1)
 	_, errs, err = group.AsyncWrite(serverHandles, value, transID)
 	if err != nil {
@@ -98,31 +93,39 @@ func main() {
 			log.Fatalf("async write item %s failed: %s\n", tags[i], err)
 		}
 	}
-	select {
-	case <-finishChan:
+	completion, err := waitForWrite(ch, transID, len(serverHandles), 10*time.Second)
+	if err != nil {
+		log.Fatal(err)
 	}
+	log.Printf("write complete for transaction %d, group %d, items %v", completion.TransID, completion.GroupHandle, completion.ItemClientHandles)
 }
 
-func loop(itemList []*opcda.OPCItem, ch chan *opcda.WriteCompleteCallBackData, finishChan chan struct{}) {
+func waitForWrite(ch <-chan *opcda.WriteCompleteCallBackData, transaction uint32, count int, timeout time.Duration) (*opcda.WriteCompleteCallBackData, error) {
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
 	for {
 		select {
 		case data := <-ch:
-			tagList := make([]string, len(data.ItemClientHandles))
-			for i, handle := range data.ItemClientHandles {
-				for _, item := range itemList {
-					if item.GetClientHandle() == handle {
-						tagList[i] = item.GetItemID()
-					}
-				}
+			if data == nil {
+				return nil, fmt.Errorf("write completion channel closed")
 			}
-			fmt.Printf("write complete received\ntransaction id: %d\ngroup handle: %d\nmasterError: %v\nitems: [%s]\n", data.TransID, data.GroupHandle, data.MasterErr, strings.Join(tagList, ","))
+			if data.TransID != transaction {
+				continue
+			}
+			if data.MasterErr != nil {
+				return nil, fmt.Errorf("async write failed: %w", data.MasterErr)
+			}
+			if len(data.ItemClientHandles) != count || len(data.Errors) != count {
+				return nil, fmt.Errorf("expected %d item results for async write, received %d handles and %d statuses", count, len(data.ItemClientHandles), len(data.Errors))
+			}
 			for i, err := range data.Errors {
 				if err != nil {
-					log.Printf("async write item %s failed: %s\n", tagList[i], err)
+					return nil, fmt.Errorf("async write item %d failed: %w", data.ItemClientHandles[i], err)
 				}
 			}
-			close(finishChan)
-			return
+			return data, nil
+		case <-timer.C:
+			return nil, fmt.Errorf("timed out waiting for async write transaction %d", transaction)
 		}
 	}
 }

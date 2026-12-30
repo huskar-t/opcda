@@ -2,6 +2,7 @@ package opcda
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -22,11 +23,13 @@ type OPCGroup struct {
 	revisedUpdateRate  uint32
 	items              *OPCItems
 	callbackLock       sync.Mutex
+	subscribers        sync.RWMutex
+	released           bool
 	container          *com.IConnectionPointContainer
 	point              *com.IConnectionPoint
 	event              *DataEventReceiver
 	cookie             uint32
-	ctx                context.Context
+	callbackDone       chan struct{}
 	cancel             context.CancelFunc
 	dataChangeList     []chan *DataChangeCallBackData
 	readCompleteList   []chan *ReadCompleteCallBackData
@@ -210,24 +213,11 @@ func (g *OPCGroup) SyncRead(source com.OPCDATASOURCE, serverHandles []uint32) ([
 
 // SyncWrite Writes values to one or more items in a group
 func (g *OPCGroup) SyncWrite(serverHandles []uint32, values []interface{}) ([]error, error) {
-	variants := make([]com.VARIANT, len(values))
-	variantWrappers := make([]*com.VariantWrapper, len(values))
-	defer func() {
-		for _, variant := range variantWrappers {
-			err := variant.Clear()
-			if err != nil {
-				fmt.Println(err)
-			}
-		}
-	}()
-	for i, v := range values {
-		variant, err := com.NewVariant(v)
-		if err != nil {
-			return nil, err
-		}
-		variantWrappers[i] = variant
-		variants[i] = *variant.Variant
+	variants, release, err := prepareWrite(serverHandles, values)
+	if err != nil {
+		return nil, err
 	}
+	defer release()
 	errList, err := g.syncIO.Write(serverHandles, variants)
 	if err != nil {
 		return nil, err
@@ -241,17 +231,57 @@ func (g *OPCGroup) SyncWrite(serverHandles []uint32, values []interface{}) ([]er
 	return errs, nil
 }
 
-// Release Releases the resources used by the group
+// prepareWrite keeps each VARIANT's ownership with its wrapper. The COM
+// argument array only borrows the contents until the call returns.
+func prepareWrite(handles []uint32, values []interface{}) ([]com.VARIANT, func(), error) {
+	if len(handles) == 0 || len(handles) != len(values) {
+		return nil, nil, fmt.Errorf("write needs matching nonempty handles and values (got %d and %d)", len(handles), len(values))
+	}
+	wrappers := make([]*com.VariantWrapper, 0, len(values))
+	release := func() {
+		for _, wrapper := range wrappers {
+			_ = wrapper.Clear()
+		}
+	}
+	variants := make([]com.VARIANT, len(values))
+	for i, value := range values {
+		wrapper, err := com.NewVariant(value)
+		if err != nil {
+			release()
+			return nil, nil, fmt.Errorf("write value %d: %w", i, err)
+		}
+		wrappers = append(wrappers, wrapper)
+		variants[i] = *wrapper.Variant
+	}
+	return variants, release, nil
+}
+
+// Release releases the resources used by the group.
 func (g *OPCGroup) Release() {
+	g.callbackLock.Lock()
+	defer g.callbackLock.Unlock()
+	if g.released {
+		return
+	}
+	g.released = true
+	if g.cancel != nil {
+		g.cancel()
+		<-g.callbackDone
+	}
 	if g.event != nil {
-		g.point.Unadvise(g.cookie)
+		if err := g.point.Unadvise(g.cookie); err != nil {
+			_ = disconnectCallback(unsafe.Pointer(g.event))
+		}
 		g.point.Release()
 		g.container.Release()
 		g.event = nil
 	}
-	if g.cancel != nil {
-		g.cancel()
-	}
+	g.subscribers.Lock()
+	g.dataChangeList = nil
+	g.readCompleteList = nil
+	g.writeCompleteList = nil
+	g.cancelCompleteList = nil
+	g.subscribers.Unlock()
 	g.items.Release()
 	g.groupStateMgt.Release()
 	g.syncIO.Release()
@@ -270,44 +300,32 @@ type DataChangeCallBackData struct {
 	Errors            []error
 }
 
-// RegisterDataChange Register to receive data change events
+// RegisterDataChange subscribes ch to callback notifications.
+// Notifications are dropped if ch cannot receive immediately. Keep ch open
+// until the group is released.
 func (g *OPCGroup) RegisterDataChange(ch chan *DataChangeCallBackData) error {
-	err := g.advise()
-	if err != nil {
-		return err
-	}
-	g.dataChangeList = append(g.dataChangeList, ch)
-	return nil
+	return registerGroupCallback(g, &g.dataChangeList, ch)
 }
 
-// RegisterReadComplete Register to receive read complete events
+// RegisterReadComplete subscribes ch to callback notifications.
+// Notifications are dropped if ch cannot receive immediately. Keep ch open
+// until the group is released.
 func (g *OPCGroup) RegisterReadComplete(ch chan *ReadCompleteCallBackData) error {
-	err := g.advise()
-	if err != nil {
-		return err
-	}
-	g.readCompleteList = append(g.readCompleteList, ch)
-	return nil
+	return registerGroupCallback(g, &g.readCompleteList, ch)
 }
 
-// RegisterWriteComplete Register to receive write complete events
+// RegisterWriteComplete subscribes ch to callback notifications.
+// Notifications are dropped if ch cannot receive immediately. Keep ch open
+// until the group is released.
 func (g *OPCGroup) RegisterWriteComplete(ch chan *WriteCompleteCallBackData) error {
-	err := g.advise()
-	if err != nil {
-		return err
-	}
-	g.writeCompleteList = append(g.writeCompleteList, ch)
-	return nil
+	return registerGroupCallback(g, &g.writeCompleteList, ch)
 }
 
-// RegisterCancelComplete Register to receive cancel complete events
+// RegisterCancelComplete subscribes ch to callback notifications.
+// Notifications are dropped if ch cannot receive immediately. Keep ch open
+// until the group is released.
 func (g *OPCGroup) RegisterCancelComplete(ch chan *CancelCompleteCallBackData) error {
-	err := g.advise()
-	if err != nil {
-		return err
-	}
-	g.cancelCompleteList = append(g.cancelCompleteList, ch)
-	return nil
+	return registerGroupCallback(g, &g.cancelCompleteList, ch)
 }
 
 type ReadCompleteCallBackData struct {
@@ -335,9 +353,29 @@ type CancelCompleteCallBackData struct {
 	GroupHandle uint32
 }
 
-func (g *OPCGroup) advise() (err error) {
+func registerGroupCallback[T any](g *OPCGroup, subscribers *[]chan T, ch chan T) error {
+	if ch == nil {
+		return errors.New("callback channel is nil")
+	}
 	g.callbackLock.Lock()
 	defer g.callbackLock.Unlock()
+	if g.released {
+		return errors.New("OPC group has been released")
+	}
+	g.subscribers.Lock()
+	*subscribers = append(*subscribers, ch)
+	g.subscribers.Unlock()
+	if err := g.advise(); err != nil {
+		g.subscribers.Lock()
+		*subscribers = (*subscribers)[:len(*subscribers)-1]
+		g.subscribers.Unlock()
+		return err
+	}
+	return nil
+}
+
+// advise is called with callbackLock held.
+func (g *OPCGroup) advise() (err error) {
 	if g.event != nil {
 		return nil
 	}
@@ -361,14 +399,23 @@ func (g *OPCGroup) advise() (err error) {
 	readCB := make(chan *CReadCompleteCallBackData, 100)
 	writeCB := make(chan *CWriteCompleteCallBackData, 100)
 	cancelCB := make(chan *CCancelCompleteCallBackData, 100)
+	ctx, cancel := context.WithCancel(context.Background())
 	event := NewDataEventReceiver(dataChangeCB, readCB, writeCB, cancelCB)
+	event.done = ctx.Done()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		g.loop(ctx, dataChangeCB, readCB, writeCB, cancelCB)
+	}()
 	var cookie uint32
 	cookie, err = point.Advise((*com.IUnknown)(unsafe.Pointer(event)))
 	if err != nil {
+		cancel()
+		<-done
+		point.Release()
 		return
 	}
-	g.ctx, g.cancel = context.WithCancel(context.Background())
-	go g.loop(g.ctx, dataChangeCB, readCB, writeCB, cancelCB)
+	g.cancel, g.callbackDone = cancel, done
 	g.container = container
 	g.point = point
 	g.event = event
@@ -396,12 +443,12 @@ func (g *OPCGroup) loop(ctx context.Context, dataChangeCB chan *CDataChangeCallB
 func (g *OPCGroup) fireDataChange(cbData *CDataChangeCallBackData) {
 	masterError := error(nil)
 	if (cbData.MasterErr) < 0 {
-		masterError = g.getError(cbData.MasterErr)
+		masterError = &OPCError{ErrorCode: cbData.MasterErr}
 	}
 	itemErrors := make([]error, len(cbData.Errors))
 	for i, e := range cbData.Errors {
 		if e < 0 {
-			itemErrors[i] = g.getError(e)
+			itemErrors[i] = &OPCError{ErrorCode: e}
 		}
 	}
 	data := &DataChangeCallBackData{
@@ -415,9 +462,11 @@ func (g *OPCGroup) fireDataChange(cbData *CDataChangeCallBackData) {
 		TimeStamps:        cbData.TimeStamps,
 		Errors:            itemErrors,
 	}
-	for _, backData := range g.dataChangeList {
+	g.subscribers.RLock()
+	defer g.subscribers.RUnlock()
+	for _, ch := range g.dataChangeList {
 		select {
-		case backData <- data:
+		case ch <- data:
 		default:
 		}
 	}
@@ -426,12 +475,12 @@ func (g *OPCGroup) fireDataChange(cbData *CDataChangeCallBackData) {
 func (g *OPCGroup) fireReadComplete(cbData *CReadCompleteCallBackData) {
 	masterError := error(nil)
 	if (cbData.MasterErr) < 0 {
-		masterError = g.getError(cbData.MasterErr)
+		masterError = &OPCError{ErrorCode: cbData.MasterErr}
 	}
 	itemErrors := make([]error, len(cbData.Errors))
 	for i, e := range cbData.Errors {
 		if e < 0 {
-			itemErrors[i] = g.getError(e)
+			itemErrors[i] = &OPCError{ErrorCode: e}
 		}
 	}
 	data := &ReadCompleteCallBackData{
@@ -445,9 +494,11 @@ func (g *OPCGroup) fireReadComplete(cbData *CReadCompleteCallBackData) {
 		TimeStamps:        cbData.TimeStamps,
 		Errors:            itemErrors,
 	}
-	for _, backData := range g.readCompleteList {
+	g.subscribers.RLock()
+	defer g.subscribers.RUnlock()
+	for _, ch := range g.readCompleteList {
 		select {
-		case backData <- data:
+		case ch <- data:
 		default:
 		}
 	}
@@ -456,12 +507,12 @@ func (g *OPCGroup) fireReadComplete(cbData *CReadCompleteCallBackData) {
 func (g *OPCGroup) fireWriteComplete(cbData *CWriteCompleteCallBackData) {
 	masterError := error(nil)
 	if (cbData.MasterErr) < 0 {
-		masterError = g.getError(cbData.MasterErr)
+		masterError = &OPCError{ErrorCode: cbData.MasterErr}
 	}
 	itemErrors := make([]error, len(cbData.Errors))
 	for i, e := range cbData.Errors {
 		if e < 0 {
-			itemErrors[i] = g.getError(e)
+			itemErrors[i] = &OPCError{ErrorCode: e}
 		}
 	}
 	data := &WriteCompleteCallBackData{
@@ -471,9 +522,11 @@ func (g *OPCGroup) fireWriteComplete(cbData *CWriteCompleteCallBackData) {
 		ItemClientHandles: cbData.ItemClientHandles,
 		Errors:            itemErrors,
 	}
-	for _, backData := range g.writeCompleteList {
+	g.subscribers.RLock()
+	defer g.subscribers.RUnlock()
+	for _, ch := range g.writeCompleteList {
 		select {
-		case backData <- data:
+		case ch <- data:
 		default:
 		}
 	}
@@ -484,8 +537,13 @@ func (g *OPCGroup) fireCancelComplete(cbData *CCancelCompleteCallBackData) {
 		TransID:     cbData.TransID,
 		GroupHandle: cbData.GroupHandle,
 	}
-	for _, backData := range g.cancelCompleteList {
-		backData <- data
+	g.subscribers.RLock()
+	defer g.subscribers.RUnlock()
+	for _, ch := range g.cancelCompleteList {
+		select {
+		case ch <- data:
+		default:
+		}
 	}
 }
 
@@ -517,22 +575,11 @@ func (g *OPCGroup) AsyncWrite(
 	values []interface{},
 	clientTransactionID uint32,
 ) (cancelID uint32, errs []error, err error) {
-	variants := make([]com.VARIANT, len(values))
-	variantWrappers := make([]*com.VariantWrapper, len(values))
-
-	defer func() {
-		for _, variant := range variants {
-			variant.Clear()
-		}
-	}()
-	for i, v := range values {
-		variant, err := com.NewVariant(v)
-		if err != nil {
-			return 0, nil, err
-		}
-		variantWrappers[i] = variant
-		variants[i] = *variant.Variant
+	variants, release, err := prepareWrite(serverHandles, values)
+	if err != nil {
+		return 0, nil, err
 	}
+	defer release()
 	var es []int32
 	cancelID, es, err = g.asyncIO2.Write(
 		serverHandles,

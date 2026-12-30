@@ -2,6 +2,7 @@ package opcda
 
 import (
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 
@@ -203,16 +204,26 @@ func (gs *OPCGroups) RemoveByName(name string) error {
 	return errors.New("not found")
 }
 
-// RemoveAll Removes all OPCGroups from the collection
+// RemoveAll removes all groups accepted by the server and returns any failures.
+// Groups that the server fails to remove remain in the collection.
 func (gs *OPCGroups) RemoveAll() error {
 	gs.Lock()
 	defer gs.Unlock()
-	for _, v := range gs.groups {
-		gs.doRemove(v.GetServerHandle())
-		v.Release()
+	var failures []error
+	kept := gs.groups[:0]
+	for _, group := range gs.groups {
+		if err := gs.doRemove(group.GetServerHandle()); err != nil {
+			failures = append(failures, fmt.Errorf("remove group %d: %w", group.GetServerHandle(), err))
+			kept = append(kept, group)
+			continue
+		}
+		group.Release()
 	}
-	gs.groups = nil
-	return nil
+	for i := len(kept); i < len(gs.groups); i++ {
+		gs.groups[i] = nil
+	}
+	gs.groups = kept
+	return errors.Join(failures...)
 }
 
 // Release Releases the resources used by the collection and the items it contains.

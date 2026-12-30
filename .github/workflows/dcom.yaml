@@ -37,5 +37,9 @@ jobs:
             go build -o "$env:RUNNER_TEMP\opcda-example-$($example.Name).exe" "./example/$($example.Name)"
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
+      - name: Test example result checks
+        env:
+          GOARCH: ${{ matrix.arch }}
+        run: go test ./example/...
       - name: Test remote OPCEnum and Matrikon from Windows Server Core
         run: ./.github/dcom/host.ps1

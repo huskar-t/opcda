@@ -3,6 +3,7 @@ package opcda
 import (
 	"errors"
 	"fmt"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
@@ -23,10 +24,12 @@ type OPCServer struct {
 	clientName    string
 	location      com.CLSCTX
 
-	container *com.IConnectionPointContainer
-	point     *com.IConnectionPoint
-	event     *ShutdownEventReceiver
-	cookie    uint32
+	lifecycle    sync.Mutex
+	disconnected bool
+	container    *com.IConnectionPointContainer
+	point        *com.IConnectionPoint
+	event        *ShutdownEventReceiver
+	cookie       uint32
 }
 
 // Connect connect to OPC server
@@ -536,52 +539,76 @@ func (s *OPCServer) errors(errs []int32) []error {
 	return errors
 }
 
-// RegisterServerShutDown register server shut down event
+// RegisterServerShutDown subscribes to server shutdown notifications.
+// Keep ch open until Disconnect returns.
 func (s *OPCServer) RegisterServerShutDown(ch chan string) error {
-	if s.event == nil {
-		var err error
-		var iUnknownContainer *com.IUnknown
-		var point *com.IConnectionPoint
-		var cookie uint32
-
-		err = s.iServer.IUnknown.QueryInterface(&com.IID_IConnectionPointContainer, unsafe.Pointer(&iUnknownContainer))
-		if err != nil {
-			return NewOPCWrapperError("query interface IConnectionPointContainer", err)
-		}
-		defer func() {
-			if err != nil {
-				iUnknownContainer.Release()
-			}
-		}()
-		container := &com.IConnectionPointContainer{IUnknown: iUnknownContainer}
-		point, err = container.FindConnectionPoint(&IID_IOPCShutdown)
-		if err != nil {
-			return NewOPCWrapperError("container find connect point", err)
-		}
-		defer func() {
-			if err != nil {
-				point.Release()
-			}
-		}()
-		event := NewShutdownEventReceiver()
-		cookie, err = point.Advise((*com.IUnknown)(unsafe.Pointer(event)))
-		if err != nil {
-			return NewOPCWrapperError("point advise", err)
-		}
-		s.container = container
-		s.point = point
-		s.event = event
-		s.cookie = cookie
+	if ch == nil {
+		return errors.New("shutdown callback channel is nil")
 	}
-	s.event.AddReceiver(ch)
+	s.lifecycle.Lock()
+	defer s.lifecycle.Unlock()
+	if s.disconnected {
+		return errors.New("OPC server has been disconnected")
+	}
+	if s.event != nil {
+		s.event.AddReceiver(ch)
+		return nil
+	}
+
+	var iUnknownContainer *com.IUnknown
+	err := s.iServer.IUnknown.QueryInterface(&com.IID_IConnectionPointContainer, unsafe.Pointer(&iUnknownContainer))
+	if err != nil {
+		return NewOPCWrapperError("query interface IConnectionPointContainer", err)
+	}
+	container := &com.IConnectionPointContainer{IUnknown: iUnknownContainer}
+	point, err := container.FindConnectionPoint(&IID_IOPCShutdown)
+	if err != nil {
+		container.Release()
+		return NewOPCWrapperError("container find connect point", err)
+	}
+	event := NewShutdownEventReceiver()
+	event.AddReceiver(ch)
+	cookie, err := point.Advise((*com.IUnknown)(unsafe.Pointer(event)))
+	if err != nil {
+		point.Release()
+		container.Release()
+		return NewOPCWrapperError("point advise", err)
+	}
+	s.container, s.point, s.event, s.cookie = container, point, event, cookie
+	return nil
+}
+
+var coDisconnectObject = windows.NewLazySystemDLL("ole32.dll").NewProc("CoDisconnectObject")
+
+// A dead server can leave a marshaled reference to the client-side stub.
+// Disconnect it locally if the server could not unadvise the callback.
+func disconnectCallback(callback unsafe.Pointer) error {
+	result, _, _ := coDisconnectObject.Call(uintptr(callback), 0)
+	if int32(result) < 0 {
+		return syscall.Errno(uint32(result))
+	}
 	return nil
 }
 
 // Disconnect from OPC server
 func (s *OPCServer) Disconnect() error {
+	s.lifecycle.Lock()
+	defer s.lifecycle.Unlock()
+	if s.disconnected {
+		return nil
+	}
+	s.disconnected = true
+	if s.event != nil {
+		s.event.clearReceivers()
+	}
 	var err error
 	if s.point != nil {
 		err = s.point.Unadvise(s.cookie)
+		if err != nil && s.event != nil {
+			if cleanupErr := disconnectCallback(unsafe.Pointer(s.event)); cleanupErr != nil {
+				err = errors.Join(err, NewOPCWrapperError("disconnect shutdown callback", cleanupErr))
+			}
+		}
 		s.point.Release()
 	}
 	if s.container != nil {

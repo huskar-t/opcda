@@ -46,6 +46,15 @@ This changes COM security for the process. If your application supplies a custom
 configuration, call `com.InitializeWithConfig(cfg)` in place of the initial
 `com.Initialize()`. Test different settings in separate processes.
 
+Initialize COM before using the client. The library keeps the process-wide COM
+multithreaded apartment available to threads that have not explicitly joined
+another COM apartment. Go goroutines can use the client without pinning to an
+OS thread. Release COM objects before balancing each successful initialization
+with `com.Uninitialize()`.
+
+Callback channels should be buffered and drained while subscribed. Keep them
+open until the group is released or the server has disconnected.
+
 Discovery tries OPCEnum V2, V1 and then the registry. If all three fail,
 `errors.Is` and `errors.As` can inspect the underlying errors. A successful
 fallback may hide an OPCEnum failure. If the error starts with

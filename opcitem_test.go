@@ -304,9 +304,7 @@ func TestOPCItemWrite(t *testing.T) {
 		".Int64",
 		".Uint64",
 	}
-	now := time.Now()
-	millisecond := now.UnixMilli()
-	writeNow := time.UnixMilli(millisecond).UTC()
+	writeNow := time.Date(2026, time.January, 1, 3, 4, 5, 123*int(time.Millisecond), time.FixedZone("UTC+8", 8*60*60))
 	values := []interface{}{
 		[]float64{1.2, 2.3, 3.4},
 		[]string{"hello", "world"},
@@ -364,6 +362,17 @@ func TestOPCItemWrite(t *testing.T) {
 	}
 	time.Sleep(time.Second * 2)
 	for i, item := range itemList {
+		want := values[i]
+		switch date := want.(type) {
+		case time.Time:
+			want = date.UTC()
+		case []time.Time:
+			utcDates := make([]time.Time, len(date))
+			for j, elem := range date {
+				utcDates[j] = elem.UTC()
+			}
+			want = utcDates
+		}
 		var value interface{}
 		var quality uint16
 		for j := 0; j < 50; j++ {
@@ -377,13 +386,13 @@ func TestOPCItemWrite(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read item failed: %s\n", err)
 			}
-			if !assert.ObjectsAreEqual(values[i], value) {
+			if !assert.ObjectsAreEqual(want, value) {
 				time.Sleep(time.Millisecond * 500)
 				continue
 			} else {
 				break
 			}
 		}
-		assert.Equal(t, values[i], value)
+		assert.Equal(t, want, value)
 	}
 }
