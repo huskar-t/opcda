@@ -22,8 +22,6 @@ func runRemoteTests(m *testing.M) int {
 		defer log.Close()
 		os.Stdout, os.Stderr = log, log
 	}
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
 	cfg := com.DefaultInitConfig()
 	if os.Getenv("OPCDA_TEST_AUTH") == "none" {
 		cfg.AuthLevel = com.RPC_C_AUTHN_LEVEL_NONE
@@ -48,8 +46,6 @@ func TestRemoteDCOM(t *testing.T) {
 		t.Skip("requires a remote Matrikon simulator")
 	}
 	require.False(t, com.IsLocal(host))
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
 
 	t.Logf("Connecting to %s from %s", host, runtime.GOARCH)
 	servers, err := getServersFromOpcServerListV2(host)

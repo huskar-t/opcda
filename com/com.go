@@ -229,7 +229,8 @@ func IsLocal(host string) bool {
 	return strings.ToLower(name) == strings.ToLower(host)
 }
 
-// Initialize initialize COM with COINIT_MULTITHREADED
+// Initialize makes the process-wide COM multithreaded apartment available
+// with the default security settings.
 func Initialize() error {
 	config := DefaultInitConfig()
 	return InitializeWithConfig(config)
@@ -249,56 +250,60 @@ func DefaultInitConfig() *InitConfig {
 	}
 }
 
-var initializedSecurity struct {
+var comInitialization struct {
 	sync.Mutex
-	config InitConfig
-	known  bool
+	uses          int
+	release       func()
+	config        InitConfig
+	securityKnown bool
 }
 
-// InitializeWithConfig initializes COM on the calling OS thread and sets
-// process-wide security. Lock the goroutine to its OS thread before calling
-// this function and balance every successful call with Uninitialize there.
+// InitializeWithConfig keeps the process-wide COM multithreaded apartment
+// available and sets process-wide security. Balance each successful call with
+// Uninitialize after releasing the COM objects. The calls can run on different
+// OS threads.
 func InitializeWithConfig(config *InitConfig) error {
 	if config == nil {
 		return errors.New("COM initialization configuration is nil")
 	}
 	cfg := *config
-	err := windows.CoInitializeEx(0, windows.COINIT_MULTITHREADED)
-	// S_FALSE is a successful initialization that still needs balancing.
-	if err != nil && !errors.Is(err, syscall.Errno(1)) {
-		return fmt.Errorf("call CoInitializeEx: %w", err)
+	comInitialization.Lock()
+	defer comInitialization.Unlock()
+	const rpcETooLate = syscall.Errno(0x80010119)
+	if comInitialization.securityKnown && comInitialization.config != cfg {
+		return fmt.Errorf("COM security was already initialized with different settings: %w", rpcETooLate)
 	}
-	if err := initializeSecurity(cfg); err != nil {
-		Uninitialize()
-		return fmt.Errorf("call CoInitializeSecurity: %w", err)
+	if comInitialization.uses == 0 {
+		release, err := retainMTA()
+		if err != nil {
+			return err
+		}
+		err = CoInitializeSecurity(cfg.AuthLevel, cfg.ImpLevel, cfg.Capabilities)
+		if err != nil && !(errors.Is(err, rpcETooLate) && comInitialization.securityKnown) {
+			release()
+			return fmt.Errorf("call CoInitializeSecurity: %w", err)
+		}
+		comInitialization.release = release
+		comInitialization.config = cfg
+		comInitialization.securityKnown = true
 	}
+	comInitialization.uses++
 	return nil
 }
 
-func initializeSecurity(config InitConfig) error {
-	initializedSecurity.Lock()
-	defer initializedSecurity.Unlock()
-	const rpcETooLate = syscall.Errno(0x80010119)
-	if initializedSecurity.known && initializedSecurity.config != config {
-		return fmt.Errorf("COM security was already initialized with different settings: %w", rpcETooLate)
-	}
-	err := CoInitializeSecurity(config.AuthLevel, config.ImpLevel, config.Capabilities)
-	if err == nil {
-		initializedSecurity.config = config
-		initializedSecurity.known = true
-		return nil
-	}
-	// Reuse only settings that this library successfully set. Preserve the
-	// error when another component configured COM.
-	if errors.Is(err, rpcETooLate) && initializedSecurity.known {
-		return nil
-	}
-	return err
-}
-
-// Uninitialize uninitialize COM
+// Uninitialize releases one successful initialization. The last call releases
+// the library's hold on the process-wide multithreaded apartment.
 func Uninitialize() {
-	windows.CoUninitialize()
+	comInitialization.Lock()
+	defer comInitialization.Unlock()
+	if comInitialization.uses == 0 {
+		return
+	}
+	comInitialization.uses--
+	if comInitialization.uses == 0 {
+		comInitialization.release()
+		comInitialization.release = nil
+	}
 }
 
 func IsEqualGUID(guid1 *windows.GUID, guid2 *windows.GUID) bool {

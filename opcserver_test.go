@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"testing"
 	"time"
@@ -41,8 +40,6 @@ func TestMain(m *testing.M) {
 		os.Exit(runRemoteTests(m))
 	}
 	os.Exit(func() int {
-		runtime.LockOSThread()
-		defer runtime.UnlockOSThread()
 		if err := com.Initialize(); err != nil {
 			panic(err)
 		}

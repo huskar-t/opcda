@@ -4,7 +4,6 @@ import (
 	"flag"
 	"fmt"
 	"log"
-	"runtime"
 	"time"
 
 	"github.com/huskar-t/opcda"
@@ -12,8 +11,6 @@ import (
 )
 
 func main() {
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
 	var host string
 	flag.StringVar(&host, "host", "localhost", "OPC DA server host")
 	flag.Parse()

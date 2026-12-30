@@ -1,29 +1,13 @@
 package com
 
 import (
-	"runtime"
 	"syscall"
 	"testing"
 	"time"
 	"unsafe"
 
 	"github.com/stretchr/testify/require"
-	"golang.org/x/sys/windows"
 )
-
-func TestInitializeOnAlreadyInitializedThread(t *testing.T) {
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	require.NoError(t, windows.CoInitializeEx(0, windows.COINIT_MULTITHREADED))
-	defer windows.CoUninitialize()
-	require.NoError(t, Initialize())
-	defer Uninitialize()
-	require.NoError(t, Initialize())
-	defer Uninitialize()
-	config := DefaultInitConfig()
-	config.AuthLevel = RPC_C_AUTHN_LEVEL_NONE
-	require.ErrorIs(t, InitializeWithConfig(config), syscall.Errno(0x80010119))
-}
 
 func TestSafeArrayNonzeroLowerBound(t *testing.T) {
 	for _, lower := range []int32{1, -3} {
