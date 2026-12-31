@@ -31,7 +31,15 @@ foreach ($auth in 'none','default') {
     $log
     $passed = @($log -match '^--- PASS: ').Count
     Write-Host "$arch $auth passed $passed top-level tests"
-    if ($code -ne 0 -or !($log -match '^--- PASS: TestRemoteDCOM ') -or ($log -match '^\s*--- SKIP: ')) {
+    $unexpectedSkips = @($log -match '^\s*--- SKIP: ')
+    if ($auth -eq 'default') {
+        # This test requires the pure Go backend, which this suite does not enable.
+        $unexpectedSkips = @($unexpectedSkips -cnotmatch '^--- SKIP: TestPureBackendSessionLifecycle \(')
+    }
+    if ($unexpectedSkips.Count -gt 0) {
+        Write-Host "Unexpected skipped tests: $($unexpectedSkips -join ', ')"
+    }
+    if ($code -ne 0 -or !($log -match '^--- PASS: TestRemoteDCOM ') -or $unexpectedSkips.Count -gt 0) {
         Write-Host "DCOM test failed for $arch with $auth authentication (exit $code)"
         $failed = $true
     }
