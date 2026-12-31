@@ -9,6 +9,7 @@ import (
 	"unsafe"
 
 	"github.com/huskar-t/opcda/com"
+	"github.com/huskar-t/opcda/internal/dcom"
 	"golang.org/x/sys/windows/registry"
 
 	"golang.org/x/sys/windows"
@@ -16,8 +17,15 @@ import (
 
 type OPCServer struct {
 	iServer       *com.IOPCServer
-	iCommon       *com.IOPCCommon
-	iItemProperty *com.IOPCItemProperties
+	pure          *dcom.Session
+	callbacks     *dcom.CallbackHost
+	shutdown      *dcom.Subscription
+	shutdownStop  func()
+	shutdownDone  chan struct{}
+	shutdownMu    sync.RWMutex
+	shutdownChans []chan string
+	iCommon       commonBackend
+	iItemProperty propertiesBackend
 	groups        *OPCGroups
 	Name          string
 	Node          string
@@ -34,6 +42,9 @@ type OPCServer struct {
 
 // Connect connect to OPC server
 func Connect(progID, node string) (opcServer *OPCServer, err error) {
+	if testConnectionBackend != nil {
+		return testConnectionBackend.connect(progID, node)
+	}
 	location := com.CLSCTX_LOCAL_SERVER
 	if !com.IsLocal(node) {
 		location = com.CLSCTX_REMOTE_SERVER
@@ -107,6 +118,9 @@ func getClsID(progID, node string, location com.CLSCTX) (clsid *windows.GUID, er
 			return clsid, nil
 		}
 		errorList = append(errorList, fmt.Errorf("get clsid from server list v1 error: %w", err))
+		if testConnectionBackend != nil {
+			return nil, errors.Join(errorList...)
+		}
 		// try get clsid from windows reg
 		clsid, err = getClsIDFromReg(progID, node)
 		if err == nil {
@@ -118,6 +132,14 @@ func getClsID(progID, node string, location com.CLSCTX) (clsid *windows.GUID, er
 }
 
 func getClsIDFromServerListV2(progID, node string, location com.CLSCTX) (*windows.GUID, error) {
+	if testConnectionBackend != nil {
+		id, err := testConnectionBackend.resolve(progID, node, 2)
+		if err != nil {
+			return nil, err
+		}
+		guid := wireGUID(*id)
+		return &guid, nil
+	}
 	iCatInfo, err := com.MakeCOMObjectEx(node, location, &com.CLSID_OpcServerList, &com.IID_IOPCServerList2)
 	if err != nil {
 		return nil, err
@@ -132,6 +154,14 @@ func getClsIDFromServerListV2(progID, node string, location com.CLSCTX) (*window
 }
 
 func getClsIDFromServerListV1(progID, node string, location com.CLSCTX) (*windows.GUID, error) {
+	if testConnectionBackend != nil {
+		id, err := testConnectionBackend.resolve(progID, node, 1)
+		if err != nil {
+			return nil, err
+		}
+		guid := wireGUID(*id)
+		return &guid, nil
+	}
 	iCatInfo, err := com.MakeCOMObjectEx(node, location, &com.CLSID_OpcServerList, &com.IID_IOPCServerList)
 	if err != nil {
 		return nil, err
@@ -198,6 +228,9 @@ func GetOPCServers(node string) ([]*ServerInfo, error) {
 		return result, nil
 	}
 	errorList = append(errorList, fmt.Errorf("get servers from opc server list v1 error: %w", err))
+	if testConnectionBackend != nil {
+		return nil, errors.Join(errorList...)
+	}
 	// try windows reg
 	result, err = getServersFromReg(node)
 	if err == nil {
@@ -208,6 +241,9 @@ func GetOPCServers(node string) ([]*ServerInfo, error) {
 }
 
 func getServersFromOpcServerListV2(node string) ([]*ServerInfo, error) {
+	if testConnectionBackend != nil {
+		return testConnectionBackend.discover(node, 2)
+	}
 	location := com.CLSCTX_LOCAL_SERVER
 	if !com.IsLocal(node) {
 		location = com.CLSCTX_REMOTE_SERVER
@@ -230,6 +266,9 @@ func getServersFromOpcServerListV2(node string) ([]*ServerInfo, error) {
 }
 
 func getServersFromOpcServerListV1(node string) ([]*ServerInfo, error) {
+	if testConnectionBackend != nil {
+		return testConnectionBackend.discover(node, 1)
+	}
 	location := com.CLSCTX_LOCAL_SERVER
 	if !com.IsLocal(node) {
 		location = com.CLSCTX_REMOTE_SERVER
@@ -362,7 +401,7 @@ func (s *OPCServer) GetLocaleID() (uint32, error) {
 
 // GetStartTime Returns the time the server started running
 func (s *OPCServer) GetStartTime() (time.Time, error) {
-	status, err := s.iServer.GetStatus()
+	status, err := s.status()
 	if err != nil {
 		return time.Time{}, err
 	}
@@ -371,7 +410,7 @@ func (s *OPCServer) GetStartTime() (time.Time, error) {
 
 // GetCurrentTime Returns the current time from the server
 func (s *OPCServer) GetCurrentTime() (time.Time, error) {
-	status, err := s.iServer.GetStatus()
+	status, err := s.status()
 	if err != nil {
 		return time.Time{}, err
 	}
@@ -380,7 +419,7 @@ func (s *OPCServer) GetCurrentTime() (time.Time, error) {
 
 // GetLastUpdateTime Returns the last update time from the server
 func (s *OPCServer) GetLastUpdateTime() (time.Time, error) {
-	status, err := s.iServer.GetStatus()
+	status, err := s.status()
 	if err != nil {
 		return time.Time{}, err
 	}
@@ -389,7 +428,7 @@ func (s *OPCServer) GetLastUpdateTime() (time.Time, error) {
 
 // GetMajorVersion Returns the major part of the server version number
 func (s *OPCServer) GetMajorVersion() (uint16, error) {
-	status, err := s.iServer.GetStatus()
+	status, err := s.status()
 	if err != nil {
 		return 0, err
 	}
@@ -398,7 +437,7 @@ func (s *OPCServer) GetMajorVersion() (uint16, error) {
 
 // GetMinorVersion Returns the minor part of the server version number
 func (s *OPCServer) GetMinorVersion() (uint16, error) {
-	status, err := s.iServer.GetStatus()
+	status, err := s.status()
 	if err != nil {
 		return 0, err
 	}
@@ -407,7 +446,7 @@ func (s *OPCServer) GetMinorVersion() (uint16, error) {
 
 // GetBuildNumber Returns the build number of the server
 func (s *OPCServer) GetBuildNumber() (uint16, error) {
-	status, err := s.iServer.GetStatus()
+	status, err := s.status()
 	if err != nil {
 		return 0, err
 	}
@@ -416,7 +455,7 @@ func (s *OPCServer) GetBuildNumber() (uint16, error) {
 
 // GetVendorInfo Returns the vendor information string for the server
 func (s *OPCServer) GetVendorInfo() (string, error) {
-	status, err := s.iServer.GetStatus()
+	status, err := s.status()
 	if err != nil {
 		return "", err
 	}
@@ -425,7 +464,7 @@ func (s *OPCServer) GetVendorInfo() (string, error) {
 
 // GetServerState Returns the server’s state
 func (s *OPCServer) GetServerState() (com.OPCServerState, error) {
-	status, err := s.iServer.GetStatus()
+	status, err := s.status()
 	if err != nil {
 		return 0, err
 	}
@@ -439,7 +478,7 @@ func (s *OPCServer) SetLocaleID(localeID uint32) error {
 
 // GetBandwidth Returns the bandwidth of the server
 func (s *OPCServer) GetBandwidth() (uint32, error) {
-	status, err := s.iServer.GetStatus()
+	status, err := s.status()
 	if err != nil {
 		return 0, err
 	}
@@ -550,6 +589,9 @@ func (s *OPCServer) RegisterServerShutDown(ch chan string) error {
 	if s.disconnected {
 		return errors.New("OPC server has been disconnected")
 	}
+	if s.pure != nil {
+		return s.registerPureShutdown(ch)
+	}
 	if s.event != nil {
 		s.event.AddReceiver(ch)
 		return nil
@@ -598,6 +640,9 @@ func (s *OPCServer) Disconnect() error {
 		return nil
 	}
 	s.disconnected = true
+	if s.pure != nil {
+		return s.disconnectPure()
+	}
 	if s.event != nil {
 		s.event.clearReceivers()
 	}
@@ -618,10 +663,10 @@ func (s *OPCServer) Disconnect() error {
 		s.groups.Release()
 	}
 	if s.iItemProperty != nil {
-		s.iItemProperty.Release()
+		s.iItemProperty.(*com.IOPCItemProperties).Release()
 	}
 	if s.iCommon != nil {
-		s.iCommon.Release()
+		s.iCommon.(*com.IOPCCommon).Release()
 	}
 	if s.iServer != nil {
 		s.iServer.Release()

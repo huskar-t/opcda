@@ -8,7 +8,7 @@ import (
 )
 
 type OPCBrowser struct {
-	iBrowseServerAddressSpace *com.IOPCBrowseServerAddressSpace
+	iBrowseServerAddressSpace browserBackend
 	filter                    string
 	dataType                  uint16
 	accessRights              uint32
@@ -17,6 +17,15 @@ type OPCBrowser struct {
 }
 
 func NewOPCBrowser(parent *OPCServer) (*OPCBrowser, error) {
+	if parent.pure != nil {
+		ctx, cancel := pureCallContext()
+		defer cancel()
+		b, err := parent.pure.Browser(ctx)
+		if err != nil {
+			return nil, pureError(err)
+		}
+		return &OPCBrowser{iBrowseServerAddressSpace: pureBrowser{b}, parent: parent, accessRights: OPC_READABLE | OPC_WRITEABLE}, nil
+	}
 	var iBrowseServerAddressSpace *com.IUnknown
 	err := parent.iServer.QueryInterface(&com.IID_IOPCBrowseServerAddressSpace, unsafe.Pointer(&iBrowseServerAddressSpace))
 	if err != nil {

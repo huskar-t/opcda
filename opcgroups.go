@@ -11,7 +11,7 @@ import (
 
 type OPCGroups struct {
 	iServer                *com.IOPCServer
-	iCommon                *com.IOPCCommon
+	iCommon                commonBackend
 	parent                 *OPCServer
 	groupID                uint32
 	defaultActive          bool
@@ -125,6 +125,14 @@ func (gs *OPCGroups) Add(szName string) (*OPCGroup, error) {
 	gs.Lock()
 	defer gs.Unlock()
 	hClientGroup := atomic.AddUint32(&gs.groupID, 1)
+	if gs.parent != nil && gs.parent.pure != nil {
+		group, err := gs.addPure(szName, hClientGroup)
+		if err != nil {
+			return nil, err
+		}
+		gs.groups = append(gs.groups, group)
+		return group, nil
+	}
 	phServerGroup, pRevisedUpdateRate, ppUnk, err := gs.iServer.AddGroup(
 		szName,
 		gs.defaultActive,
@@ -183,6 +191,16 @@ func (gs *OPCGroups) Remove(serverHandle uint32) error {
 }
 
 func (gs *OPCGroups) doRemove(serverHandle uint32) error {
+	if gs.parent != nil && gs.parent.pure != nil {
+		for _, g := range gs.groups {
+			if g.serverGroupHandle == serverHandle {
+				ctx, cancel := pureCallContext()
+				defer cancel()
+				return pureError(g.pure.Remove(ctx))
+			}
+		}
+		return errors.New("not found")
+	}
 	return gs.iServer.RemoveGroup(serverHandle, true)
 }
 

@@ -1,10 +1,13 @@
 param($serverIP, $serverName, $user, $arch)
 $ErrorActionPreference = 'Stop'
 Add-Content "$env:windir\System32\drivers\etc\hosts" "$serverIP $serverName" -Encoding ascii
-$rpc = [Net.Sockets.TcpClient]::new()
-if (!$rpc.ConnectAsync($serverIP, 135).Wait(10000)) { throw "RPC endpoint unreachable" }
-$rpc.Close()
-Write-Host 'RPC endpoint mapper reachable'
+$probeOutput = & C:\dcom\opcda-dcom-probe.exe -host $serverIP
+if ($LASTEXITCODE -ne 0) { throw "Pure Go DCOM resolver probe failed for $arch (exit $LASTEXITCODE)" }
+$version = (($probeOutput -join [Environment]::NewLine) | ConvertFrom-Json).com_version
+if ($null -eq $version -or $version.major -ne 5 -or $version.minor -lt 7) {
+    throw "Unexpected DCOM version on the Windows test host"
+}
+Write-Host "Pure Go DCOM resolver probe passed for $arch (COM $($version.major).$($version.minor))"
 $proc = Start-Process msiexec.exe -ArgumentList '/i C:\dcom\core.msi /qn /norestart /l*v C:\core.log' -Wait -PassThru
 if ($proc.ExitCode -ne 0) {
     Get-Content C:\core.log -Tail 30
@@ -28,7 +31,15 @@ foreach ($auth in 'none','default') {
     $log
     $passed = @($log -match '^--- PASS: ').Count
     Write-Host "$arch $auth passed $passed top-level tests"
-    if ($code -ne 0 -or !($log -match '^--- PASS: TestRemoteDCOM ') -or ($log -match '^\s*--- SKIP: ')) {
+    $unexpectedSkips = @($log -match '^\s*--- SKIP: ')
+    if ($auth -eq 'default') {
+        # This test requires the pure Go backend, which this suite does not enable.
+        $unexpectedSkips = @($unexpectedSkips -cnotmatch '^--- SKIP: TestPureBackendSessionLifecycle \(')
+    }
+    if ($unexpectedSkips.Count -gt 0) {
+        Write-Host "Unexpected skipped tests: $($unexpectedSkips -join ', ')"
+    }
+    if ($code -ne 0 -or !($log -match '^--- PASS: TestRemoteDCOM ') -or $unexpectedSkips.Count -gt 0) {
         Write-Host "DCOM test failed for $arch with $auth authentication (exit $code)"
         $failed = $true
     }

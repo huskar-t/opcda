@@ -9,14 +9,17 @@ import (
 	"unsafe"
 
 	"github.com/huskar-t/opcda/com"
+	"github.com/huskar-t/opcda/internal/dcom"
 )
 
 type OPCGroup struct {
 	parent             *OPCGroups
-	groupStateMgt      *com.IOPCGroupStateMgt
+	groupStateMgt      groupStateBackend
+	pure               *dcom.Group
+	pureSub            *dcom.Subscription
 	syncIO             *com.IOPCSyncIO
 	asyncIO2           *com.IOPCAsyncIO2
-	iCommon            *com.IOPCCommon
+	iCommon            commonBackend
 	clientGroupHandle  uint32
 	serverGroupHandle  uint32
 	groupName          string
@@ -75,7 +78,7 @@ func NewOPCGroup(
 		revisedUpdateRate: revisedUpdateRate,
 		iCommon:           opcGroups.iCommon,
 	}
-	o.items = NewOPCItems(o, &com.IOPCItemMgt{IUnknown: iUnknownItemMgt}, opcGroups.iCommon)
+	o.items = newOPCItems(o, &com.IOPCItemMgt{IUnknown: iUnknownItemMgt}, opcGroups.iCommon)
 	return o, nil
 }
 
@@ -196,7 +199,7 @@ func (g *OPCGroup) OPCItems() *OPCItems {
 
 // SyncRead reads the value, quality and timestamp information for one or more items in a group.
 func (g *OPCGroup) SyncRead(source com.OPCDATASOURCE, serverHandles []uint32) ([]*com.ItemState, []error, error) {
-	values, errList, err := g.syncIO.Read(source, serverHandles)
+	values, errList, err := g.read(source, serverHandles)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -213,6 +216,12 @@ func (g *OPCGroup) SyncRead(source com.OPCDATASOURCE, serverHandles []uint32) ([
 
 // SyncWrite Writes values to one or more items in a group
 func (g *OPCGroup) SyncWrite(serverHandles []uint32, values []interface{}) ([]error, error) {
+	if g.pure != nil {
+		ctx, cancel := pureCallContext()
+		defer cancel()
+		codes, err := g.pure.Write(ctx, serverHandles, values)
+		return g.pureItemErrors(codes), pureError(err)
+	}
 	variants, release, err := prepareWrite(serverHandles, values)
 	if err != nil {
 		return nil, err
@@ -258,10 +267,14 @@ func prepareWrite(handles []uint32, values []interface{}) ([]com.VARIANT, func()
 
 // Release releases the resources used by the group.
 func (g *OPCGroup) Release() {
+	_ = g.release()
+}
+
+func (g *OPCGroup) release() error {
 	g.callbackLock.Lock()
 	defer g.callbackLock.Unlock()
 	if g.released {
-		return
+		return nil
 	}
 	g.released = true
 	if g.cancel != nil {
@@ -283,9 +296,17 @@ func (g *OPCGroup) Release() {
 	g.cancelCompleteList = nil
 	g.subscribers.Unlock()
 	g.items.Release()
-	g.groupStateMgt.Release()
+	if g.pure != nil {
+		var err error
+		if g.pureSub != nil {
+			err = g.pureSub.Close()
+		}
+		return errors.Join(pureError(err), pureError(g.pure.Close()))
+	}
+	g.groupStateMgt.(*com.IOPCGroupStateMgt).Release()
 	g.syncIO.Release()
 	g.asyncIO2.Release()
+	return nil
 }
 
 type DataChangeCallBackData struct {
@@ -376,11 +397,14 @@ func registerGroupCallback[T any](g *OPCGroup, subscribers *[]chan T, ch chan T)
 
 // advise is called with callbackLock held.
 func (g *OPCGroup) advise() (err error) {
+	if g.pure != nil {
+		return g.advisePure()
+	}
 	if g.event != nil {
 		return nil
 	}
 	var iUnknownContainer *com.IUnknown
-	err = g.groupStateMgt.QueryInterface(&com.IID_IConnectionPointContainer, unsafe.Pointer(&iUnknownContainer))
+	err = g.groupStateMgt.(*com.IOPCGroupStateMgt).QueryInterface(&com.IID_IConnectionPointContainer, unsafe.Pointer(&iUnknownContainer))
 	if err != nil {
 		return NewOPCWrapperError("query interface IConnectionPointContainer", err)
 	}
@@ -552,6 +576,12 @@ func (g *OPCGroup) AsyncRead(
 	serverHandles []uint32,
 	clientTransactionID uint32,
 ) (cancelID uint32, errs []error, err error) {
+	if g.pure != nil {
+		ctx, cancel := pureCallContext()
+		defer cancel()
+		id, codes, err := g.pure.AsyncRead(ctx, clientTransactionID, serverHandles)
+		return id, g.pureItemErrors(codes), pureError(err)
+	}
 	var es []int32
 	cancelID, es, err = g.asyncIO2.Read(
 		serverHandles,
@@ -575,6 +605,12 @@ func (g *OPCGroup) AsyncWrite(
 	values []interface{},
 	clientTransactionID uint32,
 ) (cancelID uint32, errs []error, err error) {
+	if g.pure != nil {
+		ctx, cancel := pureCallContext()
+		defer cancel()
+		id, codes, err := g.pure.AsyncWrite(ctx, clientTransactionID, serverHandles, values)
+		return id, g.pureItemErrors(codes), pureError(err)
+	}
 	variants, release, err := prepareWrite(serverHandles, values)
 	if err != nil {
 		return 0, nil, err
@@ -605,6 +641,12 @@ func (g *OPCGroup) AsyncRefresh(
 	source com.OPCDATASOURCE,
 	clientTransactionID uint32,
 ) (cancelID uint32, err error) {
+	if g.pure != nil {
+		ctx, cancel := pureCallContext()
+		defer cancel()
+		id, err := g.pure.AsyncRefresh(ctx, clientTransactionID, uint32(source))
+		return id, pureError(err)
+	}
 	cancelID, err = g.asyncIO2.Refresh2(
 		source,
 		clientTransactionID,
@@ -615,6 +657,11 @@ func (g *OPCGroup) AsyncRefresh(
 // AsyncCancel Request that the server cancel an outstanding transaction. An AsyncCancelComplete event will
 // occur indicating whether or not the cancel succeeded.
 func (g *OPCGroup) AsyncCancel(cancelID uint32) error {
+	if g.pure != nil {
+		ctx, cancel := pureCallContext()
+		defer cancel()
+		return pureError(g.pure.AsyncCancel(ctx, cancelID))
+	}
 	return g.asyncIO2.Cancel2(cancelID)
 }
 

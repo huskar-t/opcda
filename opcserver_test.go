@@ -34,6 +34,17 @@ const TestWriteErrorItem = "Write Error.Int4"
 const TestReadErrorItem = "Write Only.Int4"
 
 func TestMain(m *testing.M) {
+	if address := os.Getenv("OPCDA_PURE_DCOM_ADDR"); address != "" {
+		if host := os.Getenv("OPCDA_TEST_REMOTE_HOST"); host != "" {
+			TestHost = host
+			testLocation = com.CLSCTX_REMOTE_SERVER
+		}
+		code, err := runPureTests(m, address)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+		}
+		os.Exit(code)
+	}
 	if host := os.Getenv("OPCDA_TEST_REMOTE_HOST"); host != "" {
 		TestHost = host
 		testLocation = com.CLSCTX_REMOTE_SERVER
@@ -487,6 +498,12 @@ func TestOPCServer_RegisterServerShutDown(t *testing.T) {
 		waitFor(svc.Stopped)
 		require.NoError(t, service.Start())
 		waitFor(svc.Running)
+		recovered, err := Connect(TestProgID, TestHost)
+		require.NoError(t, err)
+		defer func() { assert.NoError(t, recovered.Disconnect()) }()
+		state, err := recovered.GetServerState()
+		require.NoError(t, err)
+		require.Equal(t, OPC_STATUS_RUNNING, state)
 	}()
 	select {
 	case reason := <-ch:
@@ -540,6 +557,9 @@ func registryTestNode(t *testing.T) string {
 }
 
 func Test_getClsIDFromReg(t *testing.T) {
+	if testConnectionBackend != nil {
+		t.Skip("tests native Windows registry discovery")
+	}
 	id, err := windows.GUIDFromString(testCLSID)
 	if err != nil {
 		t.Fatal(err)
@@ -713,6 +733,9 @@ func Test_getClsIDFromServerListV1(t *testing.T) {
 }
 
 func Test_getServersFromReg(t *testing.T) {
+	if testConnectionBackend != nil {
+		t.Skip("tests native Windows registry discovery")
+	}
 	node := registryTestNode(t)
 	servers, err := getServersFromReg(node)
 	assert.NoError(t, err)
